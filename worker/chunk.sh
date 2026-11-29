@@ -23,7 +23,7 @@ E
 ffmpeg -hide_banner -loglevel error -nostats -y -i seg.mkv -an -map_metadata -1 \
   -vf "scale=-2:${H}:flags=lanczos" \
   -c:v libsvtav1 -preset "$PRESET" -b:v "${KBPS}k" -g "$((FPS * 10))" \
-  -svtav1-params "rc=1:tune=0:enable-overlays=1:scd=1" -pix_fmt yuv420p10le \
+  -svtav1-params "rc=1:tune=0:enable-overlays=1:scd=1:overshoot-pct=5" -pix_fmt yuv420p10le \
   "out$I.mp4"
 
 python worker/crypt.py enc "out$I.mp4" "out$I.mp4.enc"
