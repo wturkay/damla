@@ -11,7 +11,7 @@
 <header class="top">
   <div class="brand"><img src="/static/logo.svg" alt=""><span>Damla</span></div>
   <form id="addForm" class="add">
-    <input id="url" type="text" placeholder="YouTube linkini yapıştır" autocomplete="off">
+    <input id="url" type="text" placeholder="Ara ya da YouTube linki yapıştır" autocomplete="off">
     <div class="seg" role="radiogroup">
       <button type="button" data-mode="video" class="on">Video</button>
       <button type="button" data-mode="audio">Ses</button>
@@ -28,6 +28,10 @@
 </header>
 
 <div id="toast" class="toast" hidden></div>
+<div id="cookieBar" class="cookieBar" hidden>
+  YouTube çerezinin süresi dolmuş, videolar hazırlanamıyor.
+  <button class="primary" id="cookieFix">Yeni çerez yükle</button>
+</div>
 
 <main class="layout">
   <section class="stage">
@@ -51,6 +55,7 @@
             <input type="range" id="volume" min="0" max="1" step="0.02" value="1">
           </div>
           <span class="time" id="time">0:00 / 0:00</span>
+          <span class="chapName" id="chapName"></span>
           <span class="spacer"></span>
           <button class="icon" id="ambBtn" aria-label="Ortam ışığı" title="Ortam ışığı"><svg viewBox="0 0 24 24"><path d="M12 7a5 5 0 1 0 0 10 5 5 0 0 0 0-10Zm0-5 1 3h-2l1-3Zm0 20-1-3h2l-1 3ZM2 12l3-1v2l-3-1Zm20 0-3 1v-2l3 1ZM4.9 4.9l2.8 1.4-1.4 1.4-1.4-2.8Zm14.2 14.2-2.8-1.4 1.4-1.4 1.4 2.8Zm0-14.2-1.4 2.8-1.4-1.4 2.8-1.4ZM4.9 19.1l1.4-2.8 1.4 1.4-2.8 1.4Z"/></svg></button>
           <div class="speedWrap">
@@ -71,6 +76,7 @@
     <div class="tabs">
       <button data-tab="video" class="on">Videolar</button>
       <button data-tab="audio">Sesler</button>
+      <button data-tab="search" id="searchTab" hidden>Arama</button>
     </div>
     <ul id="list" class="list"></ul>
   </aside>
@@ -82,6 +88,8 @@
     <label>GitHub depo adı<input id="repo" placeholder="kullanici/damla"></label>
     <label>GitHub anahtarı (token)<input id="token" type="password" placeholder="Değiştirmek için yeni anahtar gir"></label>
     <p class="hint">Anahtar sadece bu bilgisayarda, <code>data/config.json</code> dosyasında saklanır.</p>
+    <label>YouTube çerezini yenile (cookies.txt)<input id="cookieFile" type="file" accept=".txt"></label>
+    <p class="hint">Yan hesapla gizli pencerede youtube.com'a gir, "Get cookies.txt LOCALLY" ile dışa aktar, pencereyi kapat, dosyayı buradan seç.</p>
     <div class="actions">
       <button value="cancel" type="button" id="setCancel">Kapat</button>
       <button class="primary" id="setSave" type="submit">Kaydet</button>

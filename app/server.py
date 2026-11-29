@@ -9,6 +9,7 @@ import os
 import re
 import secrets
 import shutil
+import subprocess
 import threading
 import time
 import urllib.error
@@ -57,6 +58,8 @@ if not config.get("key"):  # AES key shared with the GitHub secret DAMLA_KEY
     config["key"] = base64.b64encode(os.urandom(32)).decode()
     save(CONFIG_FILE, config)
 state = load(JOBS_FILE, {"jobs": {}, "stats": {"downloaded": 0, "saved": 0}})
+state.setdefault("cookie_bad", False)
+search = {"id": None, "status": "idle", "query": "", "results": [], "since": 0}
 
 
 def persist():
@@ -112,8 +115,10 @@ def default_branch():
     return _branch[repo]
 
 
-def dispatch(job, action):
-    payload = crypt.seal_json({"url": job["url"], "action": action, "mode": job["mode"]}, config["key"])
+def dispatch(job, action, extra=None):
+    req = {"url": job.get("url"), "action": action, "mode": job.get("mode")}
+    req.update(extra or {})
+    payload = crypt.seal_json(req, config["key"])
     gh("POST", f"/repos/{config['repo']}/actions/workflows/{WORKFLOW}/dispatches", {
         "ref": default_branch(),
         "inputs": {"job_id": job["id"], "payload": payload},
@@ -226,6 +231,22 @@ def finish(job, size):
     set_job(job, status="ready", size=size, saved=saved)
 
 
+def cookie_state(bad):
+    with lock:
+        state["cookie_bad"] = bad
+    persist()
+
+
+COOKIE_MSG = "YouTube çerezinin süresi dolmuş. Ayarlardan yeni çerez yükle."
+
+
+def error_msg(info, default):
+    if info.get("error") == "cookie":
+        cookie_state(True)
+        return COOKIE_MSG
+    return default
+
+
 def fail(job, msg):
     delete_release(release(f"w-{job['id']}"))
     set_job(job, status="error", error=msg)
@@ -246,8 +267,9 @@ def handle(job):
         info = fetch_small(asset)
         delete_release(rel)
         if "error" in info:
-            set_job(job, status="error", error="Bilgi alınamadı. Link veya çerez sorunlu olabilir.")
+            set_job(job, status="error", error=error_msg(info, "Bilgi alınamadı. Link hatalı ya da video gizli olabilir."))
         else:
+            cookie_state(False)
             set_job(job, status="probed", info=info, title=info.get("title") or job["url"])
         return
 
@@ -256,8 +278,10 @@ def handle(job):
     if rel_c:
         asset = next((a for a in rel_c["assets"] if a["name"].endswith(".enc")), None)
         if not asset:
+            err = next((a for a in rel_c["assets"] if a["name"] == "error.json"), None)
+            info = fetch_small(err) if err else {}
             delete_release(rel_c)
-            return fail(job, "Sıkıştırma başarısız oldu.")
+            return fail(job, error_msg(info if isinstance(info, dict) else {}, "Sıkıştırma başarısız oldu."))
         name = job["id"] + os.path.splitext(asset["name"][:-4])[1]  # audio mode: single file
         set_job(job, status="downloading", got=0, size=asset["size"])
         download(job, asset, os.path.join(MEDIA, name))
@@ -299,8 +323,32 @@ def handle(job):
 ACTIVE = ("probing", "compressing", "downloading", "streaming")
 
 
+def handle_search():
+    if search["status"] != "searching":
+        return
+    rel = release(f"s-{search['id']}")
+    if not rel:
+        if time.time() - search["since"] > PROBE_TIMEOUT:
+            search.update(status="error", error="Arama zaman aşımına uğradı.")
+        return
+    asset = rel["assets"][0] if rel["assets"] else None
+    if not asset:
+        return
+    data = fetch_small(asset)
+    delete_release(rel)
+    if "error" in data:
+        search.update(status="error", error=error_msg(data, "Arama başarısız oldu."))
+    else:
+        cookie_state(False)
+        search.update(status="done", results=data.get("results", []))
+
+
 def worker():
     while True:
+        try:
+            handle_search()
+        except Exception as e:
+            search["last_error"] = str(e)
         with lock:
             jobs = [j for j in state["jobs"].values() if j["status"] in ACTIVE]
         for job in jobs:
@@ -313,7 +361,7 @@ def worker():
             else:
                 if job.get("last_error"):
                     set_job(job, last_error=None)
-        time.sleep(POLL_FAST if jobs else POLL_SEC)
+        time.sleep(POLL_FAST if jobs or search["status"] == "searching" else POLL_SEC)
 
 
 # ---------------- HTTP ----------------
@@ -328,6 +376,8 @@ def public_state():
             "stats": state["stats"],
             "configured": bool(config.get("token") and config.get("repo")),
             "repo": config.get("repo", ""),
+            "cookie_bad": state.get("cookie_bad", False),
+            "search": search,
         }
 
 
@@ -376,6 +426,40 @@ class Handler(BaseHTTPRequestHandler):
                     config["repo"] = data["repo"].strip().strip("/")
                 save(CONFIG_FILE, config)
                 gh("GET", f"/repos/{config['repo']}")  # validate
+                return self.send_json({"ok": True})
+            if path == "/api/search":
+                q = (data.get("query") or "").strip()[:200]
+                if not q:
+                    return self.send_json({"error": "Aranacak bir şey yaz."}, 400)
+                sid = secrets.token_hex(5)
+                dispatch({"id": sid}, "search", {"query": q, "count": 20})
+                search.update(id=sid, status="searching", query=q, results=[], since=time.time(), error=None)
+                return self.send_json(search)
+            if path == "/api/start":  # from a search result: skip the size check
+                r = data.get("result") or {}
+                vid = r.get("id") or ""
+                if not re.fullmatch(r"[\w-]{11}", vid):
+                    return self.send_json({"error": "Geçersiz video."}, 400)
+                mode = "audio" if data.get("mode") == "audio" else "video"
+                info = {"title": r.get("title"), "channel": r.get("channel"), "duration": r.get("duration"),
+                        "estimate_mb": r.get("audio_mb" if mode == "audio" else "video_mb"), "original_mb": 0}
+                job = {"id": secrets.token_hex(5), "url": f"https://www.youtube.com/watch?v={vid}", "mode": mode,
+                       "status": "compressing", "title": r.get("title") or vid, "info": info, "created": time.time()}
+                job["since"] = job["created"]
+                dispatch(job, "compress")
+                with lock:
+                    state["jobs"][job["id"]] = job
+                persist()
+                return self.send_json(job)
+            if path == "/api/cookies":
+                text = (data.get("text") or "").replace("\r", "")
+                if ".youtube.com" not in text or "\t" not in text:
+                    return self.send_json({"error": "Bu bir YouTube çerez dosyası gibi görünmüyor (Netscape biçimi)."}, 400)
+                r = subprocess.run(["gh", "secret", "set", "YT_COOKIES", "-R", config["repo"]],
+                                   input=text, text=True, encoding="utf-8", capture_output=True, timeout=60)
+                if r.returncode:
+                    return self.send_json({"error": "Çerez GitHub'a yüklenemedi: " + (r.stderr or "")[:200]}, 502)
+                cookie_state(False)
                 return self.send_json({"ok": True})
             if path == "/api/probe":
                 url = (data.get("url") or "").strip()

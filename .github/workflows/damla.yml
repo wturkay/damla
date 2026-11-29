@@ -56,6 +56,11 @@ jobs:
         env:
           DAMLA_KEY: ${{ secrets.DAMLA_KEY }}
         run: python worker/probe.py
+      - name: Search
+        if: steps.req.outputs.action == 'search'
+        env:
+          DAMLA_KEY: ${{ secrets.DAMLA_KEY }}
+        run: python worker/search.py
       - name: Download and split
         id: split
         if: steps.req.outputs.action == 'compress'
@@ -91,6 +96,6 @@ jobs:
     steps:
       - name: Report failure
         run: |
-          tag="${{ needs.prep.outputs.action == 'compress' && 'c' || 'p' }}-$JOB_ID"
+          tag="${{ needs.prep.outputs.action == 'compress' && 'c' || needs.prep.outputs.action == 'search' && 's' || 'p' }}-$JOB_ID"
           echo '{"error": true}' > error.json
           gh release create "$tag" error.json -R "$GITHUB_REPOSITORY" --draft --title "$tag" --notes "failed" || true

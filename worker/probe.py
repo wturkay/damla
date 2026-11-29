@@ -23,13 +23,10 @@ url, mode = req["url"], req["mode"]
 cmd = ["yt-dlp", "-J", "--no-playlist", url]
 if os.path.exists("cookies.txt"):
     cmd[1:1] = ["--cookies", "cookies.txt"]
-r = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+with open("ytdlp.log", "w") as log:
+    r = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=log, text=True)
 if r.returncode:
-    import re
-    for line in r.stderr.splitlines():
-        if "ERROR" in line:
-            print(re.sub(r"[\w-]{11}", "<id>", line))
-    sys.exit("yt-dlp failed")
+    os.execvp("python", ["python", "worker/fail.py", f"p-{job_id}", "ytdlp.log"])
 info = json.loads(r.stdout)
 
 duration = float(info.get("duration") or 0)

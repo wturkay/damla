@@ -17,7 +17,7 @@ E
 
 COOK=()
 [ -f cookies.txt ] && COOK=(--cookies cookies.txt)
-quiet_fail() { grep -h "ERROR" "$1" | sed -E 's/[A-Za-z0-9_-]{11}/<id>/g' || true; exit 1; }
+quiet_fail() { python worker/fail.py "c-$JOB_ID" "$1"; exit 1; }
 FF=(ffmpeg -hide_banner -loglevel error -nostats -y)
 
 if [ "$MODE" = "audio" ]; then
@@ -32,7 +32,7 @@ if [ "$MODE" = "audio" ]; then
 fi
 
 yt-dlp "${COOK[@]}" -q --no-progress --no-playlist -N 8 -f "bv*[height<=720]+ba/b[height<=720]/b" \
-  --sponsorblock-remove "$CATS" --merge-output-format mkv -o "src.%(ext)s" "$URL" 2>ytdlp.log || quiet_fail ytdlp.log
+  --sponsorblock-remove "$CATS" --embed-chapters --merge-output-format mkv -o "src.%(ext)s" "$URL" 2>ytdlp.log || quiet_fail ytdlp.log
 SRC=$(ls src.* | head -n1)
 
 DUR=$(ffprobe -v error -show_entries format=duration -of csv=p=0 "$SRC")
@@ -58,6 +58,7 @@ W=$(( N < MAXP ? N : MAXP ))
 "${FF[@]}" -i "$SRC" -map 0:a:0? -vn -map_metadata -1 -c:a libopus -b:a "${AK}k" -ac 2 \
   -movflags empty_moov+default_base_moof -frag_duration 10000000 parts/audio.mp4 2>/dev/null || : > parts/audio.mp4
 FPS=$(ffprobe -v error -select_streams v:0 -show_entries stream=avg_frame_rate -of csv=p=0 "$SRC")
+ffprobe -v error -show_chapters -of json "$SRC" > parts/chapters.json || echo '{}' > parts/chapters.json
 python - "$DUR" "$FPS" <<'E'
 import csv, json, sys
 dur, fps = float(sys.argv[1]), sys.argv[2]
@@ -67,7 +68,15 @@ except Exception:
     fps = 30.0
 rows = list(csv.reader(open("parts/segs.csv")))
 starts = [float(r[1]) for r in rows]
-json.dump({"n": len(rows), "starts": starts, "duration": dur, "fps": fps}, open("parts/manifest.json", "w"))
+# Chapters already shifted by yt-dlp for removed sponsor parts; drop the removed-part markers.
+chapters = []
+for c in json.load(open("parts/chapters.json")).get("chapters", []):
+    title = (c.get("tags") or {}).get("title") or ""
+    if title.startswith("[SponsorBlock]"):
+        continue
+    chapters.append({"start": round(float(c["start_time"]), 2), "title": title})
+json.dump({"n": len(rows), "starts": starts, "duration": dur, "fps": fps, "chapters": chapters},
+          open("parts/manifest.json", "w"), ensure_ascii=False)
 E
 python worker/crypt.py enc parts/audio.mp4 parts/audio.mp4.enc
 python worker/crypt.py enc parts/manifest.json parts/manifest.json.enc

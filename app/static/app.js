@@ -69,8 +69,24 @@ function statusHtml(j) {
   return "";
 }
 
+function renderSearch(list) {
+  const s = S.search || {};
+  if (s.status === "searching") { list.innerHTML = `<li class="emptyList"><span class="spin"></span>"${esc(s.query)}" aranıyor…</li>`; return; }
+  if (s.status === "error") { list.innerHTML = `<li class="emptyList status err">${esc(s.error)}</li>`; return; }
+  if (!s.results?.length) { list.innerHTML = `<li class="emptyList">Sonuç yok.</li>`; return; }
+  const views = (v) => !v ? "" : v >= 1e6 ? (v / 1e6).toFixed(1) + " Mn izlenme" : v >= 1e3 ? Math.round(v / 1e3) + " B izlenme" : v + " izlenme";
+  list.innerHTML = s.results.map((r, i) => `<li class="res" data-i="${i}">
+      <div class="t">${esc(r.title)}</div>
+      <div class="s">${esc(r.channel || "")} · ${fmt(r.duration)}${r.views ? " · " + views(r.views) : ""}</div>
+      <div class="btns"><button class="primary" data-start="video">Video · ~${r.video_mb} MB</button>
+        <button data-start="audio">Ses · ~${r.audio_mb} MB</button></div></li>`).join("");
+}
+
 function renderList() {
   const list = $("list");
+  $("cookieBar").hidden = !S.cookie_bad;
+  if (S.search && S.search.status !== "idle") $("searchTab").hidden = false;
+  if (tab === "search") return renderSearch(list);
   const jobs = S.jobs.filter((j) => j.mode === tab);
   if (!S.configured) { list.innerHTML = `<li class="emptyList">Önce sağ üstteki ayarlardan GitHub bilgilerini gir.</li>`; return; }
   if (!jobs.length) { list.innerHTML = `<li class="emptyList">${tab === "video" ? "Henüz video yok." : "Henüz ses yok."} Yukarıya link yapıştır.</li>`; return; }
@@ -88,6 +104,16 @@ function renderList() {
 }
 
 $("list").addEventListener("click", async (e) => {
+  const st = e.target.closest("[data-start]");
+  if (st) {
+    const r = S.search.results[+st.closest(".res").dataset.i];
+    try {
+      await api("/api/start", { result: r, mode: st.dataset.start });
+      toast("Hazırlanıyor. İlk parça gelince izleyebilirsin.");
+      showTab(st.dataset.start);
+    } catch (err) { toast(err.message, true); }
+    return refresh();
+  }
   const li = e.target.closest(".item"); if (!li) return;
   const job = S.jobs.find((j) => j.id === li.dataset.id);
   const act = e.target.closest("[data-act]")?.dataset.act;
@@ -104,21 +130,35 @@ $("list").addEventListener("click", async (e) => {
   if (playable(job)) load(job);
 });
 
-document.querySelectorAll(".tabs button").forEach((b) => b.onclick = () => {
-  tab = b.dataset.tab;
-  document.querySelectorAll(".tabs button").forEach((x) => x.classList.toggle("on", x === b));
-  renderList();
-});
+document.querySelectorAll(".tabs button").forEach((b) => b.onclick = () => showTab(b.dataset.tab));
 document.querySelectorAll(".seg button").forEach((b) => b.onclick = () => {
   mode = b.dataset.mode;
   document.querySelectorAll(".seg button").forEach((x) => x.classList.toggle("on", x === b));
 });
 
+const isLink = (t) => /youtu\.?be|youtube\.com|^https?:/i.test(t);
+$("url").addEventListener("input", () => {
+  $("addBtn").textContent = !$("url").value.trim() || isLink($("url").value) ? "Boyutuna bak" : "Ara";
+});
+function showTab(t) {
+  tab = t;
+  document.querySelectorAll(".tabs button").forEach((x) => x.classList.toggle("on", x.dataset.tab === t));
+  renderList();
+}
 $("addForm").onsubmit = async (e) => {
   e.preventDefault();
   const url = $("url").value.trim(); if (!url) return;
   if (!S.configured) { openSettings(); return; }
   $("addBtn").disabled = true;
+  if (!isLink(url)) {
+    try {
+      S.search = await api("/api/search", { query: url });
+      $("searchTab").hidden = false; showTab("search");
+      toast("Aranıyor, yaklaşık 30 saniye sürer.");
+    } catch (err) { toast(err.message, true); }
+    $("addBtn").disabled = false;
+    return;
+  }
   try {
     await api("/api/probe", { url, mode });
     $("url").value = "";
@@ -133,8 +173,18 @@ $("addForm").onsubmit = async (e) => {
 function openSettings() { $("repo").value = S.repo || ""; $("token").value = ""; $("settings").showModal(); }
 $("gear").onclick = openSettings;
 $("setCancel").onclick = () => $("settings").close();
+$("cookieFix").onclick = openSettings;
+$("cookieFile").onchange = async () => {
+  const f = $("cookieFile").files[0]; if (!f) return;
+  try {
+    await api("/api/cookies", { text: await f.text() });
+    toast("Çerez GitHub'a yüklendi. Bilgisayardaki dosyayı silebilirsin.");
+    $("cookieFile").value = ""; refresh();
+  } catch (err) { toast(err.message, true); }
+};
 $("setForm").onsubmit = async (e) => {
   e.preventDefault();
+  if (!$("token").value && !$("repo").value) return $("settings").close();
   try {
     await api("/api/settings", { repo: $("repo").value, token: $("token").value });
     $("settings").close(); toast("Kaydedildi, bağlantı tamam."); refresh();
@@ -260,8 +310,22 @@ function syncPlay() {
 media.onplay = media.onpause = syncPlay;
 
 let lastSave = 0;
+// chapters: ticks on the bar, name next to the time
+const chapters = () => (current && current.manifest && current.manifest.chapters) || [];
+const chapterAt = (t) => { let c = null; for (const x of chapters()) if (x.start <= t + 0.01) c = x; return c; };
+function drawTicks() {
+  bar.querySelectorAll(".tick").forEach((x) => x.remove());
+  const d = media.duration;
+  if (!d || !isFinite(d)) return;
+  for (const c of chapters()) if (c.start > 0.5) {
+    const el = document.createElement("i"); el.className = "tick"; el.style.left = (100 * c.start / d) + "%"; bar.appendChild(el);
+  }
+}
+media.addEventListener("durationchange", drawTicks);
+media.addEventListener("emptied", drawTicks);
 media.ontimeupdate = () => {
   const d = media.duration || 0, t = media.currentTime;
+  const ch = chapterAt(t); $("chapName").textContent = ch ? ch.title : "";
   $("fill").style.width = $("knob").style.left = (d ? 100 * t / d : 0) + "%";
   $("time").textContent = `${fmt(t)} / ${fmt(d)}`;
   if (current && Date.now() - lastSave > 2000) {
@@ -283,7 +347,8 @@ bar.onpointerdown = (e) => { dragging = true; bar.setPointerCapture(e.pointerId)
 bar.onpointermove = (e) => {
   const x = ratio(e);
   $("hoverTime").style.left = x * 100 + "%";
-  $("hoverTime").textContent = fmt(x * (media.duration || 0));
+  const ht = x * (media.duration || 0), hc = chapterAt(ht);
+  $("hoverTime").textContent = fmt(ht) + (hc && hc.title ? " · " + hc.title : "");
   if (dragging) media.currentTime = x * (media.duration || 0);
 };
 bar.onpointerup = () => (dragging = false);

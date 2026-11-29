@@ -33,6 +33,15 @@ svg { fill: currentColor; }
 .icon:hover { background: rgba(255,255,255,.08); }
 .icon svg { width: 22px; height: 22px; }
 
+.cookieBar { display: flex; align-items: center; justify-content: center; gap: 12px; padding: 8px 16px;
+  background: #3b1518; border-bottom: 1px solid var(--bad); color: #fecaca; }
+.cookieBar[hidden] { display: none; }
+.chapName { font-size: 13px; color: var(--muted); margin-left: 8px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 40%; }
+.chapName:not(:empty)::before { content: "• "; }
+.tick { position: absolute; top: 50%; width: 3px; height: 5px; transform: translate(-50%, -50%); background: rgba(0,0,0,.75); z-index: 1; pointer-events: none; }
+.res { padding: 8px 6px; border-radius: 8px; border-bottom: 1px solid var(--line); }
+.res .t { font-weight: 600; }
+.res .s { color: var(--muted); font-size: 12px; margin-top: 2px; }
 .toast { position: fixed; left: 50%; top: 64px; transform: translateX(-50%); background: var(--panel2);
   border: 1px solid var(--line); padding: 10px 16px; border-radius: 8px; z-index: 20; max-width: 80vw; }
 .toast.err { border-color: var(--bad); }
