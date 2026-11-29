@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Download source, cut sponsors, encode audio once, split video into chunks.
 # Everything leaving this job is encrypted and stored in draft releases.
-# Writes "chunks" (JSON list of indices) to $GITHUB_OUTPUT.
+# Outputs: "workers" (JSON list of worker indices) and "n" (chunk count).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -10,7 +10,7 @@ import json, shlex, sys
 sys.path.insert(0, "worker"); import settings as s
 p = json.load(open("p.json"))
 for k, v in {"URL": p["url"], "MODE": p["mode"], "AO": s.AUDIO_ONLY_KBPS, "AK": s.VIDEO_AUDIO_KBPS,
-             "CATS": ",".join(s.SPONSOR_CATEGORIES), "MAXP": s.MAX_PARALLEL, "MINC": s.MIN_CHUNK_SEC}.items():
+             "CATS": ",".join(s.SPONSOR_CATEGORIES), "MAXP": s.MAX_PARALLEL, "CHUNK": s.CHUNK_SEC}.items():
     print(f"{k}={shlex.quote(str(v))}")
 E
 )"
@@ -18,40 +18,58 @@ E
 COOK=()
 [ -f cookies.txt ] && COOK=(--cookies cookies.txt)
 quiet_fail() { grep -h "ERROR" "$1" | sed -E 's/[A-Za-z0-9_-]{11}/<id>/g' || true; exit 1; }
+FF=(ffmpeg -hide_banner -loglevel error -nostats -y)
 
 if [ "$MODE" = "audio" ]; then
-  yt-dlp "${COOK[@]}" -q --no-progress --no-playlist -f "ba/b" \
+  yt-dlp "${COOK[@]}" -q --no-progress --no-playlist -N 8 -f "ba/b" \
     --sponsorblock-remove "$CATS" -x --audio-format best -o "src.%(ext)s" "$URL" 2>ytdlp.log || quiet_fail ytdlp.log
   SRC=$(ls src.* | head -n1)
-  ffmpeg -hide_banner -loglevel error -nostats -y -i "$SRC" -vn -map_metadata -1 \
-    -c:a libopus -b:a "${AO}k" -vbr on -application audio out.ogg
+  "${FF[@]}" -i "$SRC" -vn -map_metadata -1 -c:a libopus -b:a "${AO}k" -vbr on -application audio out.ogg
   python worker/crypt.py enc out.ogg "$JOB_ID.ogg.enc"
   gh release create "c-$JOB_ID" "$JOB_ID.ogg.enc" --draft --title "c-$JOB_ID" --notes "-"
-  echo "chunks=[]" >> "$GITHUB_OUTPUT"
+  { echo "workers=[]"; echo "n=0"; } >> "$GITHUB_OUTPUT"
   exit 0
 fi
 
-yt-dlp "${COOK[@]}" -q --no-progress --no-playlist -f "bv*[height<=720]+ba/b[height<=720]/b" \
+yt-dlp "${COOK[@]}" -q --no-progress --no-playlist -N 8 -f "bv*[height<=720]+ba/b[height<=720]/b" \
   --sponsorblock-remove "$CATS" --merge-output-format mkv -o "src.%(ext)s" "$URL" 2>ytdlp.log || quiet_fail ytdlp.log
 SRC=$(ls src.* | head -n1)
 
 DUR=$(ffprobe -v error -show_entries format=duration -of csv=p=0 "$SRC")
-SEG=$(python -c "import math;d=float('$DUR');print(max($MINC, math.ceil(d/$MAXP)))")
+# GitHub matrix holds at most 256 jobs but we use <=20 workers looping, so only keep chunks sane.
+SEG=$(python -c "import math;print(max($CHUNK, math.ceil(float('$DUR')/600)))")
 
 mkdir -p parts
-ffmpeg -hide_banner -loglevel error -nostats -y -i "$SRC" -map 0:a:0? -vn -map_metadata -1 \
-  -c:a libopus -b:a "${AK}k" -ac 2 parts/audio.ogg 2>/dev/null || : > parts/audio.ogg  # no audio track
-ffmpeg -hide_banner -loglevel error -nostats -y -i "$SRC" -map 0:v:0 -an -c copy -map_metadata -1 \
-  -f segment -segment_time "$SEG" -reset_timestamps 1 "parts/seg%03d.mkv"
-
 gh release create "w-$JOB_ID" --draft --title "w-$JOB_ID" --notes "-"
-FILES=()
-for f in parts/*; do
-  python worker/crypt.py enc "$f" "$f.enc"
-  FILES+=("$f.enc")
-done
-gh release upload "w-$JOB_ID" "${FILES[@]}"
 
+# Video chunks first (workers wait on them), audio after.
+"${FF[@]}" -i "$SRC" -map 0:v:0 -an -c copy -map_metadata -1 \
+  -f segment -segment_time "$SEG" -reset_timestamps 1 \
+  -segment_list parts/segs.csv -segment_list_type csv "parts/seg%03d.mkv"
 N=$(ls parts/seg*.mkv | wc -l)
-echo "chunks=$(python -c "import json;print(json.dumps(list(range($N))))")" >> "$GITHUB_OUTPUT"
+
+ls parts/seg*.mkv | xargs -P 8 -I{} python worker/crypt.py enc {} {}.enc
+ls parts/seg*.mkv.enc | xargs -P 8 -n 4 gh release upload "w-$JOB_ID"
+
+W=$(( N < MAXP ? N : MAXP ))
+{ echo "workers=$(python -c "import json;print(json.dumps(list(range($W))))")"; echo "n=$N"; } >> "$GITHUB_OUTPUT"
+
+# Audio as fragmented MP4 (streamable), plus manifest for the player.
+"${FF[@]}" -i "$SRC" -map 0:a:0? -vn -map_metadata -1 -c:a libopus -b:a "${AK}k" -ac 2 \
+  -movflags empty_moov+default_base_moof -frag_duration 10000000 parts/audio.mp4 2>/dev/null || : > parts/audio.mp4
+FPS=$(ffprobe -v error -select_streams v:0 -show_entries stream=avg_frame_rate -of csv=p=0 "$SRC")
+python - "$DUR" "$FPS" <<'E'
+import csv, json, sys
+dur, fps = float(sys.argv[1]), sys.argv[2]
+try:
+    n, d = fps.split("/"); fps = float(n) / float(d)
+except Exception:
+    fps = 30.0
+rows = list(csv.reader(open("parts/segs.csv")))
+starts = [float(r[1]) for r in rows]
+json.dump({"n": len(rows), "starts": starts, "duration": dur, "fps": fps}, open("parts/manifest.json", "w"))
+E
+python worker/crypt.py enc parts/audio.mp4 parts/audio.mp4.enc
+python worker/crypt.py enc parts/manifest.json parts/manifest.json.enc
+gh release upload "w-$JOB_ID" parts/audio.mp4.enc parts/manifest.json.enc
 echo "split into $N chunks"

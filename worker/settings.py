@@ -5,8 +5,8 @@ VIDEO_KBPS_HFR = 75    # AV1 video bitrate, above 30 fps (60 fps kept)
 VIDEO_AUDIO_KBPS = 24  # Opus audio inside video
 AUDIO_ONLY_KBPS = 32   # Opus for music/podcast mode
 SVT_PRESET = 8         # 0 slowest/best .. 13 fastest
-MAX_PARALLEL = 20      # GitHub runners used at once
-MIN_CHUNK_SEC = 60     # chunk length lower bound
+MAX_PARALLEL = 20      # GitHub free plan: 20 jobs at once
+CHUNK_SEC = 30         # short chunks -> first one ready fast
 CONTAINER_OVERHEAD = 1.08
 SPONSOR_CATEGORIES = ["sponsor", "selfpromo", "interaction", "intro", "outro"]
 

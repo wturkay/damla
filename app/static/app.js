@@ -31,6 +31,10 @@ async function refresh() {
   try { S = await api("/api/state"); } catch { return; }
   $("spent").textContent = mb(S.stats.downloaded || 0);
   $("saved").textContent = mb(S.stats.saved || 0);
+  if (current) {
+    const fresh = S.jobs.find((j) => j.id === current.id);
+    if (fresh) { current = fresh; if (stream) pump(); }
+  }
   renderList();
 }
 
@@ -53,6 +57,10 @@ function statusHtml(j) {
       const p = j.size ? Math.round(100 * (j.got || 0) / j.size) : 0;
       return `<div class="status wait">İndiriliyor %${p} · ${mb(j.got || 0)} / ${mb(j.size || 0)}</div><div class="dlbar"><i style="width:${p}%"></i></div>`;
     }
+    case "streaming": {
+      const n = j.manifest?.n || 1, got = (j.chunks || []).length;
+      return `<div class="status ok">İzlenebilir · %${Math.round(100 * got / n)} hazır · ${mb(j.got || 0)}</div><div class="dlbar"><i style="width:${100 * got / n}%"></i></div>`;
+    }
     case "ready": return `<div class="status ok">Hazır · ${mb(j.size)}${j.saved ? ` · ${mb(j.saved)} kurtarıldı` : ""}</div>
         <div class="btns"><button data-act="delete">Sil</button></div>`;
     case "error": return `<div class="status err">${esc(j.error || "Hata")}</div>
@@ -71,7 +79,7 @@ function renderList() {
     const pos = +localStorage.getItem("pos:" + j.id) || 0;
     const prog = i.duration && pos ? `<div class="prog" style="width:${Math.min(100, 100 * pos / i.duration)}%"></div>` : "";
     const warn = j.last_error && j.status !== "error" ? `<div class="status err" title="${esc(j.last_error)}">Bağlantı sorunu, tekrar denenecek</div>` : "";
-    return `<li class="item ${j.status === "ready" ? "playable" : ""} ${current?.id === j.id ? "current" : ""}" data-id="${j.id}">
+    return `<li class="item ${playable(j) ? "playable" : ""} ${current?.id === j.id ? "current" : ""}" data-id="${j.id}">
       <div class="thumb">${j.mode === "audio" ? ICON_A : ICON_V}${i.duration ? `<span class="dur">${fmt(i.duration)}</span>` : ""}${prog}</div>
       <div class="meta"><div class="t">${esc(j.title)}</div>
         ${i.channel ? `<div class="s">${esc(i.channel)}</div>` : ""}
@@ -93,7 +101,7 @@ $("list").addEventListener("click", async (e) => {
     } catch (err) { toast(err.message, true); }
     return refresh();
   }
-  if (job.status === "ready") load(job);
+  if (playable(job)) load(job);
 });
 
 document.querySelectorAll(".tabs button").forEach((b) => b.onclick = () => {
@@ -133,17 +141,88 @@ $("setForm").onsubmit = async (e) => {
   } catch (err) { toast(err.message, true); }
 };
 
+// ---------- streaming (MediaSource) ----------
+const playable = (j) => j.status === "ready" ? !!(j.file || j.dir) : j.status === "streaming";
+let stream = null; // {ms, vsb, asb, appended:Set, busy}
+
+function waitUpdate(sb) { return sb.updating ? new Promise((r) => sb.addEventListener("updateend", r, { once: true })) : Promise.resolve(); }
+async function appendTo(sb, buf) {
+  await waitUpdate(sb);
+  try { sb.appendBuffer(buf); }
+  catch (e) {
+    if (e.name !== "QuotaExceededError") throw e;
+    evict(30); await waitUpdate(sb); sb.appendBuffer(buf);
+  }
+  await waitUpdate(sb);
+}
+function chunkAt(t) {
+  const st = current.manifest.starts; let i = 0;
+  while (i + 1 < st.length && st[i + 1] <= t + 0.01) i++;
+  return i;
+}
+function evict(keepBehind) {
+  if (!stream) return;
+  const t = media.currentTime - keepBehind;
+  if (t <= 0) return;
+  for (const sb of [stream.vsb, stream.asb]) if (sb && !sb.updating) try { sb.remove(0, t); } catch {}
+  const st = current.manifest.starts;
+  for (const c of [...stream.appended]) if ((st[c + 1] ?? Infinity) <= t) stream.appended.delete(c);
+}
+async function pump() {
+  if (!stream || stream.busy || stream.ms.readyState === "closed") return;
+  stream.busy = true;
+  const s0 = stream;
+  try {
+    const ready = new Set(current.chunks || []);
+    const n = current.manifest.n, from = chunkAt(media.currentTime);
+    for (let c = from; c < Math.min(n, from + 12); c++) {   // ~6 min ahead
+      if (s0 !== stream) return;
+      if (s0.appended.has(c)) continue;
+      if (!ready.has(c)) break;
+      const buf = await (await fetch(`/media/${current.dir}/v${String(c).padStart(3, "0")}.mp4`)).arrayBuffer();
+      await waitUpdate(s0.vsb);
+      s0.vsb.timestampOffset = current.manifest.starts[c];
+      await appendTo(s0.vsb, buf);
+      s0.appended.add(c);
+    }
+    if (media.currentTime > 120) evict(90);
+    const all = s0.appended.has(n - 1) && current.status === "ready";
+    if (all && s0.ms.readyState === "open" && !s0.vsb.updating && !(s0.asb && s0.asb.updating)) s0.ms.endOfStream();
+  } catch (e) { console.error(e); }
+  finally { if (s0 === stream) stream.busy = false; }
+}
+async function openStream(job) {
+  const ms = new MediaSource();
+  media.src = URL.createObjectURL(ms);
+  await new Promise((r) => ms.addEventListener("sourceopen", r, { once: true }));
+  const man = job.manifest;
+  ms.duration = man.duration;
+  const vsb = ms.addSourceBuffer(`video/mp4; codecs="av01.0.${man.fps > 31 ? "09" : "08"}M.10"`);
+  const audio = await (await fetch(`/media/${job.dir}/audio.mp4`)).arrayBuffer();
+  const asb = audio.byteLength ? ms.addSourceBuffer('audio/mp4; codecs="opus"') : null;
+  stream = { ms, vsb, asb, appended: new Set(), busy: false };
+  if (asb) await appendTo(asb, audio);
+  await pump();
+}
+media.addEventListener("seeking", () => pump());
+media.addEventListener("timeupdate", () => { if (stream && media.currentTime - (stream.lastPump || 0) > 10) { stream.lastPump = media.currentTime; pump(); } });
+
 // ---------- player ----------
-function load(job) {
+async function load(job) {
   current = job;
+  stream = null;
   player.classList.remove("empty");
   player.classList.toggle("audio", job.mode === "audio");
-  media.src = "/media/" + job.file;
   const pos = +localStorage.getItem("pos:" + job.id) || 0;
   media.addEventListener("loadedmetadata", () => {
     if (pos > 5 && pos < media.duration - 5) media.currentTime = pos;
     media.play().catch(() => {});
   }, { once: true });
+  if (job.dir) {
+    openStream(job).catch((e) => toast("Oynatılamadı: " + e.message, true));
+  } else {
+    media.src = "/media/" + job.file;
+  }
   $("nowInfo").hidden = false;
   $("nowTitle").textContent = job.title;
   const i = job.info || {};
@@ -153,7 +232,7 @@ function load(job) {
   window.scrollTo({ top: 0, behavior: "smooth" });
 }
 function unload() {
-  current = null; media.removeAttribute("src"); media.load();
+  current = null; stream = null; media.removeAttribute("src"); media.load();
   player.classList.add("empty"); $("nowInfo").hidden = true; document.title = "Damla";
 }
 

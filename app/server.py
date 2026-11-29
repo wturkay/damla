@@ -8,6 +8,7 @@ import json
 import os
 import re
 import secrets
+import shutil
 import threading
 import time
 import urllib.error
@@ -24,6 +25,7 @@ CONFIG_FILE = os.path.join(DATA, "config.json")
 JOBS_FILE = os.path.join(DATA, "jobs.json")
 PORT = int(os.environ.get("DAMLA_PORT") or 8766)
 POLL_SEC = 20
+POLL_FAST = 5
 PROBE_TIMEOUT = 30 * 60
 COMPRESS_TIMEOUT = 7 * 3600
 WORKFLOW = "damla.yml"
@@ -162,11 +164,8 @@ def fetch_small(asset):
     return json.loads(raw)
 
 
-def download(job, asset):
-    """Resumable download into media folder."""
-    plain = asset["name"][:-4] if asset["name"].endswith(".enc") else asset["name"]
-    name = job["id"] + os.path.splitext(plain)[1]
-    final = os.path.join(MEDIA, name)
+def download(job, asset, final, count=True):
+    """Resumable download of one asset; decrypts .enc into final path."""
     part = final + ".part"
     total = asset["size"]
     while True:
@@ -186,18 +185,28 @@ def download(job, asset):
                         break
                     f.write(chunk)
                     with lock:
-                        state["stats"]["downloaded"] += len(chunk)
-                        job["got"] = have = have + len(chunk)
-                        job["size"] = total
+                        if count:
+                            state["stats"]["downloaded"] += len(chunk)
+                            job["got"] = job.get("got", 0) + len(chunk)
+                        have += len(chunk)
         except (urllib.error.URLError, OSError, TimeoutError):
             persist()
-            time.sleep(10)  # connection dropped: resume from where it stopped
+            time.sleep(5)  # connection dropped: resume from where it stopped
     if asset["name"].endswith(".enc"):
         crypt.unseal_file(part, final, config["key"])
         os.remove(part)
     else:
         os.replace(part, final)
-    return name
+
+
+def release_assets(rel):
+    out, page = [], 1
+    while True:
+        batch = gh("GET", f"/repos/{config['repo']}/releases/{rel['id']}/assets?per_page=100&page={page}") or []
+        out += batch
+        if len(batch) < 100:
+            return out
+        page += 1
 
 
 # ---------------- Job worker ----------------
@@ -207,6 +216,19 @@ def set_job(job, **kw):
         job.update(kw)
         job["updated"] = time.time()
     persist()
+
+
+def finish(job, size):
+    orig = (job.get("info") or {}).get("original_mb") or 0
+    saved = max(int(orig * 1e6) - size, 0)
+    with lock:
+        state["stats"]["saved"] += saved
+    set_job(job, status="ready", size=size, saved=saved)
+
+
+def fail(job, msg):
+    delete_release(release(f"w-{job['id']}"))
+    set_job(job, status="error", error=msg)
 
 
 def handle(job):
@@ -227,41 +249,71 @@ def handle(job):
             set_job(job, status="error", error="Bilgi alınamadı. Link veya çerez sorunlu olabilir.")
         else:
             set_job(job, status="probed", info=info, title=info.get("title") or job["url"])
-    elif st == "compressing":
-        rel = release(f"c-{job['id']}")
-        if not rel:
-            if age > COMPRESS_TIMEOUT:
-                set_job(job, status="error", error="Sıkıştırma zaman aşımına uğradı.")
-            return
-        asset = next((a for a in rel["assets"] if a["name"].endswith(".enc")), None)
+        return
+
+    # compressing / streaming
+    rel_c = release(f"c-{job['id']}")
+    if rel_c:
+        asset = next((a for a in rel_c["assets"] if a["name"].endswith(".enc")), None)
         if not asset:
-            set_job(job, status="error", error="Sıkıştırma başarısız oldu.")
-            delete_release(rel)
+            delete_release(rel_c)
+            return fail(job, "Sıkıştırma başarısız oldu.")
+        name = job["id"] + os.path.splitext(asset["name"][:-4])[1]  # audio mode: single file
+        set_job(job, status="downloading", got=0, size=asset["size"])
+        download(job, asset, os.path.join(MEDIA, name))
+        delete_release(rel_c)
+        set_job(job, file=name)
+        return finish(job, asset["size"])
+
+    rel_w = release(f"w-{job['id']}")
+    if not rel_w:
+        if age > COMPRESS_TIMEOUT:
+            fail(job, "Sıkıştırma zaman aşımına uğradı.")
+        return
+    folder = os.path.join(MEDIA, job["id"])
+    os.makedirs(folder, exist_ok=True)
+    assets = {a["name"]: a for a in release_assets(rel_w) if a.get("state", "uploaded") == "uploaded"}
+    if not job.get("manifest"):
+        if "manifest.json.enc" not in assets or "audio.mp4.enc" not in assets:
             return
-        set_job(job, status="downloading", size=asset["size"], got=0)
-        name = download(job, asset)
-        delete_release(rel)
-        orig = (job.get("info") or {}).get("original_mb") or 0
+        man = fetch_small(assets["manifest.json.enc"])
+        download(job, assets["audio.mp4.enc"], os.path.join(folder, "audio.mp4"))
+        set_job(job, manifest=man, dir=job["id"], chunks=[])
+    man = job["manifest"]
+    # Download ready chunks in order; stop at first gap so playback stays continuous.
+    for c in range(len(job["chunks"]), man["n"]):
+        name = f"v{c:03d}.mp4"
+        a = assets.get(name + ".enc")
+        if not a:
+            break
+        download(job, a, os.path.join(folder, name))
         with lock:
-            saved = max(int(orig * 1e6) - asset["size"], 0)
-            state["stats"]["saved"] += saved
-        set_job(job, status="ready", file=name, size=asset["size"], saved=saved)
+            job["chunks"].append(c)
+        set_job(job, status="streaming")
+    if len(job["chunks"]) >= man["n"]:
+        delete_release(rel_w)
+        size = sum(os.path.getsize(os.path.join(folder, f)) for f in os.listdir(folder))
+        finish(job, size)
+
+
+ACTIVE = ("probing", "compressing", "downloading", "streaming")
 
 
 def worker():
     while True:
         with lock:
-            jobs = [j for j in state["jobs"].values() if j["status"] in ("probing", "compressing", "downloading")]
+            jobs = [j for j in state["jobs"].values() if j["status"] in ACTIVE]
         for job in jobs:
             try:
-                if job["status"] == "downloading":  # app restarted mid download
-                    job["status"] = "compressing"
                 handle(job)
             except GitHubError as e:
                 set_job(job, last_error=str(e))
             except Exception as e:  # keep worker alive
                 set_job(job, last_error=f"{type(e).__name__}: {e}")
-        time.sleep(POLL_SEC)
+            else:
+                if job.get("last_error"):
+                    set_job(job, last_error=None)
+        time.sleep(POLL_FAST if jobs else POLL_SEC)
 
 
 # ---------------- HTTP ----------------
@@ -304,7 +356,10 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/state":
             return self.send_json(public_state())
         if path.startswith("/media/"):
-            return self.send_file(os.path.join(MEDIA, os.path.basename(unquote(path))))
+            parts = [p for p in unquote(path[7:]).split("/") if p]
+            if 1 <= len(parts) <= 2 and all(re.fullmatch(r"[\w.-]+", p) and p not in (".", "..") for p in parts):
+                return self.send_file(os.path.join(MEDIA, *parts))
+            return self.send_error(404)
         self.send_error(404)
 
     def do_POST(self):
@@ -349,6 +404,8 @@ class Handler(BaseHTTPRequestHandler):
                         os.remove(os.path.join(MEDIA, job["file"]))
                     except OSError:
                         pass
+                if job.get("dir"):
+                    shutil.rmtree(os.path.join(MEDIA, job["dir"]), ignore_errors=True)
                 with lock:
                     state["jobs"].pop(job["id"], None)
                 persist()
@@ -369,7 +426,7 @@ class Handler(BaseHTTPRequestHandler):
         ext = os.path.splitext(fp)[1].lower()
         ctype = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8",
                  ".css": "text/css; charset=utf-8", ".mp4": "video/mp4", ".ogg": "audio/ogg",
-                 ".svg": "image/svg+xml"}.get(ext, "application/octet-stream")
+                 ".svg": "image/svg+xml", ".json": "application/json"}.get(ext, "application/octet-stream")
         size = os.path.getsize(fp)
         start, end = 0, size - 1
         rng = self.headers.get("Range")
