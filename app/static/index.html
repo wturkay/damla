@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Damla</title>
+<link rel="icon" href="/static/logo.svg">
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header class="top">
+  <div class="brand"><img src="/static/logo.svg" alt=""><span>Damla</span></div>
+  <form id="addForm" class="add">
+    <input id="url" type="text" placeholder="YouTube linkini yapıştır" autocomplete="off">
+    <div class="seg" role="radiogroup">
+      <button type="button" data-mode="video" class="on">Video</button>
+      <button type="button" data-mode="audio">Ses</button>
+    </div>
+    <button id="addBtn" class="primary" type="submit">Boyutuna bak</button>
+  </form>
+  <div class="meter" title="Damla ile indirilen / kurtarılan">
+    <div><small>Harcanan</small><b id="spent">0 MB</b></div>
+    <div><small>Kurtarılan</small><b id="saved" class="good">0 MB</b></div>
+  </div>
+  <button id="gear" class="icon" title="Ayarlar" aria-label="Ayarlar">
+    <svg viewBox="0 0 24 24"><path d="M12 15.5a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7Zm7.4-2.5.1-1-.1-1 2-1.6-2-3.4-2.4 1a7 7 0 0 0-1.7-1L15 3.5h-4L10.6 6a7 7 0 0 0-1.7 1l-2.4-1-2 3.4L6.6 11l-.1 1 .1 1-2 1.6 2 3.4 2.4-1a7 7 0 0 0 1.7 1l.4 2.5h4l.4-2.5a7 7 0 0 0 1.7-1l2.4 1 2-3.4-2.1-1.6Z"/></svg>
+  </button>
+</header>
+
+<div id="toast" class="toast" hidden></div>
+
+<main class="layout">
+  <section class="stage">
+    <div id="player" class="player empty">
+      <video id="media" playsinline preload="metadata"></video>
+      <div class="audioArt" id="audioArt"><svg viewBox="0 0 24 24"><path d="M12 3v10.6A4 4 0 1 0 14 17V7h4V3h-6Z"/></svg></div>
+      <div class="placeholder" id="placeholder">Sağdaki listeden bir video seç ya da yukarıya link yapıştır.</div>
+      <div class="bigPlay" id="bigPlay"><svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg></div>
+      <div class="controls" id="controls">
+        <div class="bar" id="bar">
+          <div class="buf" id="buf"></div><div class="fill" id="fill"></div>
+          <div class="knob" id="knob"></div><div class="hoverTime" id="hoverTime"></div>
+        </div>
+        <div class="row">
+          <button class="icon" id="playBtn" aria-label="Oynat"><svg viewBox="0 0 24 24"><path id="playIcon" d="M8 5v14l11-7z"/></svg></button>
+          <button class="icon" id="back" aria-label="10 sn geri"><svg viewBox="0 0 24 24"><path d="M12 5V2L7 6l5 4V7a6 6 0 1 1-6 6H4a8 8 0 1 0 8-8Z"/><text x="12" y="16" font-size="6" text-anchor="middle">10</text></svg></button>
+          <button class="icon" id="fwd" aria-label="10 sn ileri"><svg viewBox="0 0 24 24"><path d="M12 5V2l5 4-5 4V7a6 6 0 1 0 6 6h2a8 8 0 1 1-8-8Z"/><text x="12" y="16" font-size="6" text-anchor="middle">10</text></svg></button>
+          <div class="vol">
+            <button class="icon" id="muteBtn" aria-label="Ses"><svg viewBox="0 0 24 24"><path id="volIcon" d="M4 9v6h4l5 5V4L8 9H4Zm12.5 3A4.5 4.5 0 0 0 14 8v8a4.5 4.5 0 0 0 2.5-4Z"/></svg></button>
+            <input type="range" id="volume" min="0" max="1" step="0.02" value="1">
+          </div>
+          <span class="time" id="time">0:00 / 0:00</span>
+          <span class="spacer"></span>
+          <div class="speedWrap">
+            <button class="chip" id="speedBtn">1x</button>
+            <div class="menu" id="speedMenu" hidden></div>
+          </div>
+          <button class="icon" id="fsBtn" aria-label="Tam ekran"><svg viewBox="0 0 24 24"><path d="M5 5h5v2H7v3H5V5Zm9 0h5v5h-2V7h-3V5ZM5 14h2v3h3v2H5v-5Zm12 3v-3h2v5h-5v-2h3Z"/></svg></button>
+        </div>
+      </div>
+    </div>
+    <div class="info" id="nowInfo" hidden>
+      <h1 id="nowTitle"></h1>
+      <div class="sub" id="nowSub"></div>
+    </div>
+  </section>
+
+  <aside class="side">
+    <div class="tabs">
+      <button data-tab="video" class="on">Videolar</button>
+      <button data-tab="audio">Sesler</button>
+    </div>
+    <ul id="list" class="list"></ul>
+  </aside>
+</main>
+
+<dialog id="settings">
+  <form method="dialog" id="setForm">
+    <h2>Ayarlar</h2>
+    <label>GitHub depo adı<input id="repo" placeholder="kullanici/damla"></label>
+    <label>GitHub anahtarı (token)<input id="token" type="password" placeholder="Değiştirmek için yeni anahtar gir"></label>
+    <p class="hint">Anahtar sadece bu bilgisayarda, <code>data/config.json</code> dosyasında saklanır.</p>
+    <div class="actions">
+      <button value="cancel" type="button" id="setCancel">Kapat</button>
+      <button class="primary" id="setSave" type="submit">Kaydet</button>
+    </div>
+  </form>
+</dialog>
+
+<script src="/static/app.js"></script>
+</body>
+</html>

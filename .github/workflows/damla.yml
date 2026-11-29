@@ -1,0 +1,123 @@
+name: damla
+
+# Requests arrive encrypted (payload), results leave encrypted in draft releases.
+# Nothing in the public log names the video.
+on:
+  workflow_dispatch:
+    inputs:
+      job_id:
+        description: "Job id"
+        required: true
+      payload:
+        description: "Encrypted request"
+        required: true
+
+run-name: "damla ${{ inputs.job_id }}"
+
+permissions:
+  contents: write
+
+env:
+  GH_TOKEN: ${{ github.token }}
+  JOB_ID: ${{ inputs.job_id }}
+
+jobs:
+  prep:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    outputs:
+      action: ${{ steps.req.outputs.action }}
+      chunks: ${{ steps.split.outputs.chunks }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - uses: denoland/setup-deno@v2
+        with: { deno-version: v2.x }
+      - name: Install tools
+        run: |
+          pip install -q -U "yt-dlp[default]" cryptography
+          curl -sL -o ff.tar.xz https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-linux64-gpl.tar.xz
+          mkdir ff && tar -xf ff.tar.xz -C ff --strip-components=1
+          echo "$PWD/ff/bin" >> "$GITHUB_PATH"
+      - name: Read request
+        id: req
+        env:
+          DAMLA_KEY: ${{ secrets.DAMLA_KEY }}
+          PAYLOAD: ${{ inputs.payload }}
+        run: |
+          python worker/crypt.py open "$PAYLOAD" > p.json
+          echo "action=$(python -c "import json;print(json.load(open('p.json'))['action'])")" >> "$GITHUB_OUTPUT"
+      - name: Write cookies
+        env:
+          YT_COOKIES: ${{ secrets.YT_COOKIES }}
+        run: |
+          if [ -n "$YT_COOKIES" ]; then printf '%s\n' "$YT_COOKIES" | tr -d '\r' > cookies.txt; fi
+      - name: Probe
+        if: steps.req.outputs.action == 'probe'
+        env:
+          DAMLA_KEY: ${{ secrets.DAMLA_KEY }}
+        run: python worker/probe.py
+      - name: Download and split
+        id: split
+        if: steps.req.outputs.action == 'compress'
+        env:
+          DAMLA_KEY: ${{ secrets.DAMLA_KEY }}
+        run: bash worker/prep.sh
+
+  chunk:
+    needs: prep
+    if: needs.prep.outputs.action == 'compress' && needs.prep.outputs.chunks != '[]'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: true
+      max-parallel: 20
+      matrix:
+        i: ${{ fromJSON(needs.prep.outputs.chunks) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - name: Install tools
+        run: |
+          pip install -q cryptography
+          curl -sL -o ff.tar.xz https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-linux64-gpl.tar.xz
+          mkdir ff && tar -xf ff.tar.xz -C ff --strip-components=1
+          echo "$PWD/ff/bin" >> "$GITHUB_PATH"
+      - name: Encode
+        env:
+          DAMLA_KEY: ${{ secrets.DAMLA_KEY }}
+        run: bash worker/chunk.sh ${{ matrix.i }}
+
+  join:
+    needs: [prep, chunk]
+    if: needs.prep.outputs.action == 'compress' && needs.prep.outputs.chunks != '[]'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - name: Install tools
+        run: |
+          pip install -q cryptography
+          curl -sL -o ff.tar.xz https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-linux64-gpl.tar.xz
+          mkdir ff && tar -xf ff.tar.xz -C ff --strip-components=1
+          echo "$PWD/ff/bin" >> "$GITHUB_PATH"
+      - name: Join
+        env:
+          DAMLA_KEY: ${{ secrets.DAMLA_KEY }}
+        run: bash worker/join.sh
+
+  report:
+    needs: [prep, chunk, join]
+    if: failure() || cancelled()
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Report failure
+        run: |
+          tag="${{ needs.prep.outputs.action == 'compress' && 'c' || 'p' }}-$JOB_ID"
+          echo '{"error": true}' > error.json
+          gh release create "$tag" error.json -R "$GITHUB_REPOSITORY" --draft --title "$tag" --notes "failed" || true
+          gh release delete "w-$JOB_ID" -R "$GITHUB_REPOSITORY" -y || true
