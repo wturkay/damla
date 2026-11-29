@@ -162,9 +162,13 @@ function chunkAt(t) {
 }
 function evict(keepBehind) {
   if (!stream) return;
-  const t = media.currentTime - keepBehind;
+  const back = media.currentTime - keepBehind;
+  if (back <= 0) return;
+  const t = current.manifest.starts[chunkAt(back)];  // cut on a chunk boundary, never mid-chunk
   if (t <= 0) return;
-  for (const sb of [stream.vsb, stream.asb]) if (sb && !sb.updating) try { sb.remove(0, t); } catch {}
+  // Only video is evicted; audio is small and appended once, so it must stay.
+  if (stream.vsb.updating) return;
+  try { stream.vsb.remove(0, t); } catch { return; }
   const st = current.manifest.starts;
   for (const c of [...stream.appended]) if ((st[c + 1] ?? Infinity) <= t) stream.appended.delete(c);
 }
@@ -186,8 +190,11 @@ async function pump() {
       s0.appended.add(c);
     }
     if (media.currentTime > 120) evict(90);
-    const all = s0.appended.has(n - 1) && current.status === "ready";
-    if (all && s0.ms.readyState === "open" && !s0.vsb.updating && !(s0.asb && s0.asb.updating)) s0.ms.endOfStream();
+    if (s0.appended.has(n - 1) && current.status === "ready") {
+      await waitUpdate(s0.vsb);
+      if (s0.asb) await waitUpdate(s0.asb);
+      if (s0.ms.readyState === "open") s0.ms.endOfStream();  // lets the video finish and replay
+    }
   } catch (e) { console.error(e); }
   finally { if (s0 === stream) stream.busy = false; }
 }
@@ -205,6 +212,7 @@ async function openStream(job) {
   await pump();
 }
 media.addEventListener("seeking", () => pump());
+media.addEventListener("waiting", () => pump());
 media.addEventListener("timeupdate", () => { if (stream && media.currentTime - (stream.lastPump || 0) > 10) { stream.lastPump = media.currentTime; pump(); } });
 
 // ---------- player ----------
