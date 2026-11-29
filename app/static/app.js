@@ -83,7 +83,7 @@ function renderSearch(list) {
   if (!s.results?.length) {
     if (s.status === "searching") { list.innerHTML = head + `<li class="emptyList"><span class="spin"></span>Getiriliyor, yaklaşık 30 saniye…</li>`; return; }
     if (s.status === "error") { list.innerHTML = head + `<li class="emptyList status err">${esc(s.error)}</li>`; return; }
-    list.innerHTML = head + `<li class="emptyList">${isFeed ? "Henüz hazır değil, arka planda getiriliyor." : "Sonuç yok."}</li>`; return;
+    list.innerHTML = head + `<li class="emptyList">${!isFeed ? "Sonuç yok." : s.status === "done" ? (tab === "subs" ? "Bu hesapta abonelik yok." : "Öneri yok.") : "Henüz hazır değil, arka planda getiriliyor."}</li>`; return;
   }
   const views = (v) => !v ? "" : v >= 1e6 ? (v / 1e6).toFixed(1) + " Mn izlenme" : v >= 1e3 ? Math.round(v / 1e3) + " B izlenme" : v + " izlenme";
   list.innerHTML = head + s.results.map((r, i) => `<li class="res" data-i="${i}">
