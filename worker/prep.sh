@@ -31,7 +31,7 @@ if [ "$MODE" = "audio" ]; then
   exit 0
 fi
 
-yt-dlp "${COOK[@]}" -q --no-progress --no-playlist -f "bv*[height<=1080]+ba/b[height<=1080]/b" \
+yt-dlp "${COOK[@]}" -q --no-progress --no-playlist -f "bv*[height<=720]+ba/b[height<=720]/b" \
   --sponsorblock-remove "$CATS" --merge-output-format mkv -o "src.%(ext)s" "$URL" 2>ytdlp.log || quiet_fail ytdlp.log
 SRC=$(ls src.* | head -n1)
 
