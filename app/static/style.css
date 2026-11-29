@@ -4,7 +4,7 @@
   --good: #4ade80; --bad: #f87171; --warn: #fbbf24;
 }
 * { box-sizing: border-box; }
-html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
+html, body { margin: 0; height: 100%; overflow-x: hidden; background: var(--bg); color: var(--text);
   font: 14px/1.45 "Segoe UI", system-ui, sans-serif; }
 button { font: inherit; color: inherit; cursor: pointer; border: 0; background: none; }
 input { font: inherit; color: inherit; }
@@ -40,6 +40,12 @@ svg { fill: currentColor; }
 .layout { display: grid; grid-template-columns: 1fr 380px; gap: 24px; padding: 20px; max-width: 1700px; margin: 0 auto; }
 @media (max-width: 1000px) { .layout { grid-template-columns: 1fr; } }
 
+.stage { position: relative; isolation: isolate; }
+.ambientWrap { position: absolute; left: 0; right: 0; top: 0; aspect-ratio: 16/9; z-index: -1; pointer-events: none;
+  opacity: 0; transition: opacity 1s; }
+.ambientWrap.on { opacity: .75; }
+.ambientWrap canvas { width: 100%; height: 100%; transform: scale(1.12, 1.25); filter: blur(70px) saturate(1.6); }
+#ambBtn.on { color: var(--accent2); }
 .player { position: relative; background: #000; border-radius: 12px; overflow: hidden; aspect-ratio: 16/9; user-select: none; }
 .player video { width: 100%; height: 100%; display: block; background: #000; }
 .player.empty video, .player.empty .controls, .player.empty .bigPlay { display: none; }

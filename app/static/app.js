@@ -221,6 +221,7 @@ async function load(job) {
   stream = null;
   player.classList.remove("empty");
   player.classList.toggle("audio", job.mode === "audio");
+  ambCtx.clearRect(0, 0, amb.width, amb.height); ambSync();
   const pos = +localStorage.getItem("pos:" + job.id) || 0;
   media.addEventListener("loadedmetadata", () => {
     if (pos > 5 && pos < media.duration - 5) media.currentTime = pos;
@@ -241,7 +242,7 @@ async function load(job) {
 }
 function unload() {
   current = null; stream = null; media.removeAttribute("src"); media.load();
-  player.classList.add("empty"); $("nowInfo").hidden = true; document.title = "Damla";
+  player.classList.add("empty"); $("nowInfo").hidden = true; ambSync(); document.title = "Damla";
 }
 
 const togglePlay = () => { if (!current) return; media.paused ? media.play() : media.pause(); };
@@ -345,6 +346,24 @@ document.addEventListener("keydown", (e) => {
     setSpeed(SPEEDS[Math.max(0, Math.min(SPEEDS.length - 1, (i < 0 ? 2 : i) + (k === ">" ? 1 : -1)))]);
   } else if (/^[0-9]$/.test(k)) media.currentTime = (media.duration || 0) * (+k / 10);
 });
+
+// ambient light: soft glow of the video colours behind the player
+const amb = $("ambient"), ambCtx = amb.getContext("2d"), ambWrap = amb.parentElement;
+let ambOn = localStorage.getItem("ambient") !== "0", ambLast = 0;
+function ambSync() {
+  $("ambBtn").classList.toggle("on", ambOn);
+  ambWrap.classList.toggle("on", ambOn && !!current && current.mode !== "audio");
+}
+$("ambBtn").onclick = () => { ambOn = !ambOn; localStorage.setItem("ambient", ambOn ? "1" : "0"); ambSync(); };
+(function ambLoop(ts) {
+  requestAnimationFrame(ambLoop);
+  if (!ambOn || !current || current.mode === "audio" || media.readyState < 2 || ts - ambLast < 120) return;
+  ambLast = ts;
+  ambCtx.globalAlpha = media.paused ? 1 : 0.25;   // blend frames: smooth colour changes
+  ambCtx.drawImage(media, 0, 0, amb.width, amb.height);
+})(0);
+media.addEventListener("loadeddata", ambSync);
+media.addEventListener("emptied", ambSync);
 
 syncPlay();
 refresh();

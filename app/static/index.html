@@ -31,6 +31,7 @@
 
 <main class="layout">
   <section class="stage">
+    <div class="ambientWrap"><canvas id="ambient" width="48" height="27"></canvas></div>
     <div id="player" class="player empty">
       <video id="media" playsinline preload="metadata"></video>
       <div class="audioArt" id="audioArt"><svg viewBox="0 0 24 24"><path d="M12 3v10.6A4 4 0 1 0 14 17V7h4V3h-6Z"/></svg></div>
@@ -51,6 +52,7 @@
           </div>
           <span class="time" id="time">0:00 / 0:00</span>
           <span class="spacer"></span>
+          <button class="icon" id="ambBtn" aria-label="Ortam ışığı" title="Ortam ışığı"><svg viewBox="0 0 24 24"><path d="M12 7a5 5 0 1 0 0 10 5 5 0 0 0 0-10Zm0-5 1 3h-2l1-3Zm0 20-1-3h2l-1 3ZM2 12l3-1v2l-3-1Zm20 0-3 1v-2l3 1ZM4.9 4.9l2.8 1.4-1.4 1.4-1.4-2.8Zm14.2 14.2-2.8-1.4 1.4-1.4 1.4 2.8Zm0-14.2-1.4 2.8-1.4-1.4 2.8-1.4ZM4.9 19.1l1.4-2.8 1.4 1.4-2.8 1.4Z"/></svg></button>
           <div class="speedWrap">
             <button class="chip" id="speedBtn">1x</button>
             <div class="menu" id="speedMenu" hidden></div>
