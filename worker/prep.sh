@@ -21,7 +21,7 @@ quiet_fail() { python worker/fail.py "c-$JOB_ID" "$1"; exit 1; }
 FF=(ffmpeg -hide_banner -loglevel error -nostats -y)
 
 if [ "$MODE" = "audio" ]; then
-  yt-dlp "${COOK[@]}" -q --no-progress --no-playlist -N 8 -f "ba/b" \
+  yt-dlp "${COOK[@]}" -q --no-progress --no-playlist -N 8 --mark-watched -f "ba/b" \
     --sponsorblock-remove "$CATS" -x --audio-format best -o "src.%(ext)s" "$URL" 2>ytdlp.log || quiet_fail ytdlp.log
   SRC=$(ls src.* | head -n1)
   "${FF[@]}" -i "$SRC" -vn -map_metadata -1 -c:a libopus -b:a "${AO}k" -vbr on -application audio out.ogg
@@ -32,7 +32,7 @@ if [ "$MODE" = "audio" ]; then
 fi
 
 yt-dlp "${COOK[@]}" -q --no-progress --no-playlist -N 8 -f "bv*[height<=720]+ba/b[height<=720]/b" \
-  --sponsorblock-remove "$CATS" --embed-chapters --merge-output-format mkv -o "src.%(ext)s" "$URL" 2>ytdlp.log || quiet_fail ytdlp.log
+  --sponsorblock-remove "$CATS" --embed-chapters --mark-watched --merge-output-format mkv -o "src.%(ext)s" "$URL" 2>ytdlp.log || quiet_fail ytdlp.log
 SRC=$(ls src.* | head -n1)
 
 DUR=$(ffprobe -v error -show_entries format=duration -of csv=p=0 "$SRC")
@@ -59,6 +59,7 @@ W=$(( N < MAXP ? N : MAXP ))
   -movflags empty_moov+default_base_moof -frag_duration 10000000 parts/audio.mp4 2>/dev/null || : > parts/audio.mp4
 FPS=$(ffprobe -v error -select_streams v:0 -show_entries stream=avg_frame_rate -of csv=p=0 "$SRC")
 ffprobe -v error -show_chapters -of json "$SRC" > parts/chapters.json || echo '{}' > parts/chapters.json
+python worker/thumb.py frame "$SRC" "$(python -c "print(float('$DUR')*0.15)")" > parts/thumb.txt || : > parts/thumb.txt
 python - "$DUR" "$FPS" <<'E'
 import csv, json, sys
 dur, fps = float(sys.argv[1]), sys.argv[2]
@@ -75,7 +76,8 @@ for c in json.load(open("parts/chapters.json")).get("chapters", []):
     if title.startswith("[SponsorBlock]"):
         continue
     chapters.append({"start": round(float(c["start_time"]), 2), "title": title})
-json.dump({"n": len(rows), "starts": starts, "duration": dur, "fps": fps, "chapters": chapters},
+thumb = open("parts/thumb.txt").read().strip() or None
+json.dump({"n": len(rows), "starts": starts, "duration": dur, "fps": fps, "chapters": chapters, "thumb": thumb},
           open("parts/manifest.json", "w"), ensure_ascii=False)
 E
 python worker/crypt.py enc parts/audio.mp4 parts/audio.mp4.enc

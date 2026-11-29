@@ -69,17 +69,22 @@ function statusHtml(j) {
   return "";
 }
 
+const okImg = (t) => typeof t === "string" && t.startsWith("data:image/") ? t : "";
+const thumbOf = (j) => okImg(j.manifest?.thumb) || okImg(j.info?.thumb);
+
 function renderSearch(list) {
   const s = S.search || {};
-  if (s.status === "searching") { list.innerHTML = `<li class="emptyList"><span class="spin"></span>"${esc(s.query)}" aranıyor…</li>`; return; }
+  const what = s.feed === "home" ? "Ana sayfa" : s.feed === "subs" ? "Abonelikler" : `"${esc(s.query)}"`;
+  if (s.status === "searching") { list.innerHTML = `<li class="emptyList"><span class="spin"></span>${what} getiriliyor…</li>`; return; }
   if (s.status === "error") { list.innerHTML = `<li class="emptyList status err">${esc(s.error)}</li>`; return; }
   if (!s.results?.length) { list.innerHTML = `<li class="emptyList">Sonuç yok.</li>`; return; }
   const views = (v) => !v ? "" : v >= 1e6 ? (v / 1e6).toFixed(1) + " Mn izlenme" : v >= 1e3 ? Math.round(v / 1e3) + " B izlenme" : v + " izlenme";
   list.innerHTML = s.results.map((r, i) => `<li class="res" data-i="${i}">
-      <div class="t">${esc(r.title)}</div>
-      <div class="s">${esc(r.channel || "")} · ${fmt(r.duration)}${r.views ? " · " + views(r.views) : ""}</div>
+      <div class="thumb">${ICON_V}${okImg(r.thumb) ? `<img src="${okImg(r.thumb)}" alt="">` : ""}${r.duration ? `<span class="dur">${fmt(r.duration)}</span>` : ""}</div>
+      <div class="meta"><div class="t">${esc(r.title)}</div>
+      <div class="s">${esc(r.channel || "")}${r.views ? " · " + views(r.views) : ""}</div>
       <div class="btns"><button class="primary" data-start="video">Video · ~${r.video_mb} MB</button>
-        <button data-start="audio">Ses · ~${r.audio_mb} MB</button></div></li>`).join("");
+        <button data-start="audio">Ses · ~${r.audio_mb} MB</button></div></div></li>`).join("");
 }
 
 function renderList() {
@@ -96,7 +101,7 @@ function renderList() {
     const prog = i.duration && pos ? `<div class="prog" style="width:${Math.min(100, 100 * pos / i.duration)}%"></div>` : "";
     const warn = j.last_error && j.status !== "error" ? `<div class="status err" title="${esc(j.last_error)}">Bağlantı sorunu, tekrar denenecek</div>` : "";
     return `<li class="item ${playable(j) ? "playable" : ""} ${current?.id === j.id ? "current" : ""}" data-id="${j.id}">
-      <div class="thumb">${j.mode === "audio" ? ICON_A : ICON_V}${i.duration ? `<span class="dur">${fmt(i.duration)}</span>` : ""}${prog}</div>
+      <div class="thumb">${j.mode === "audio" ? ICON_A : ICON_V}${thumbOf(j) ? `<img src="${thumbOf(j)}" alt="">` : ""}${i.duration ? `<span class="dur">${fmt(i.duration)}</span>` : ""}${prog}</div>
       <div class="meta"><div class="t">${esc(j.title)}</div>
         ${i.channel ? `<div class="s">${esc(i.channel)}</div>` : ""}
         ${statusHtml(j)}${warn}</div></li>`;
@@ -130,7 +135,14 @@ $("list").addEventListener("click", async (e) => {
   if (playable(job)) load(job);
 });
 
-document.querySelectorAll(".tabs button").forEach((b) => b.onclick = () => showTab(b.dataset.tab));
+document.querySelectorAll(".tabs button[data-tab]").forEach((b) => b.onclick = () => showTab(b.dataset.tab));
+document.querySelectorAll(".feedBtn").forEach((b) => b.onclick = async () => {
+  if (!S.configured) return openSettings();
+  try {
+    S.search = await api("/api/search", { feed: b.dataset.feed });
+    $("searchTab").hidden = false; $("searchTab").textContent = b.textContent; showTab("search");
+  } catch (err) { toast(err.message, true); }
+});
 document.querySelectorAll(".seg button").forEach((b) => b.onclick = () => {
   mode = b.dataset.mode;
   document.querySelectorAll(".seg button").forEach((x) => x.classList.toggle("on", x === b));
@@ -153,7 +165,7 @@ $("addForm").onsubmit = async (e) => {
   if (!isLink(url)) {
     try {
       S.search = await api("/api/search", { query: url });
-      $("searchTab").hidden = false; showTab("search");
+      $("searchTab").hidden = false; $("searchTab").textContent = "Arama"; showTab("search");
       toast("Aranıyor, yaklaşık 30 saniye sürer.");
     } catch (err) { toast(err.message, true); }
     $("addBtn").disabled = false;

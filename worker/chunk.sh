@@ -30,7 +30,7 @@ E
   ffmpeg -hide_banner -loglevel error -nostats -y -i seg.mkv -an -map_metadata -1 \
     -vf "scale=-2:${H}:flags=lanczos" \
     -c:v libsvtav1 -preset "$PRESET" -b:v "${KBPS}k" -g "$((FPS * 10))" \
-    -svtav1-params "rc=1:tune=0:enable-overlays=1:scd=1:overshoot-pct=5" -pix_fmt yuv420p10le \
+    -svtav1-params "rc=1:tune=0:enable-overlays=1:scd=1:overshoot-pct=5:enable-variance-boost=1:variance-boost-strength=2:enable-qm=1:qm-min=0" -pix_fmt yuv420p10le \
     -movflags empty_moov+default_base_moof+frag_keyframe \
     "v$I.mp4"
 

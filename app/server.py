@@ -429,11 +429,12 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json({"ok": True})
             if path == "/api/search":
                 q = (data.get("query") or "").strip()[:200]
-                if not q:
+                feed = data.get("feed") if data.get("feed") in ("home", "subs") else None
+                if not q and not feed:
                     return self.send_json({"error": "Aranacak bir şey yaz."}, 400)
                 sid = secrets.token_hex(5)
-                dispatch({"id": sid}, "search", {"query": q, "count": 20})
-                search.update(id=sid, status="searching", query=q, results=[], since=time.time(), error=None)
+                dispatch({"id": sid}, "search", {"query": q, "feed": feed, "count": 24})
+                search.update(id=sid, status="searching", query=q, feed=feed, results=[], since=time.time(), error=None)
                 return self.send_json(search)
             if path == "/api/start":  # from a search result: skip the size check
                 r = data.get("result") or {}
@@ -442,7 +443,8 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send_json({"error": "Geçersiz video."}, 400)
                 mode = "audio" if data.get("mode") == "audio" else "video"
                 info = {"title": r.get("title"), "channel": r.get("channel"), "duration": r.get("duration"),
-                        "estimate_mb": r.get("audio_mb" if mode == "audio" else "video_mb"), "original_mb": 0}
+                        "estimate_mb": r.get("audio_mb" if mode == "audio" else "video_mb"), "original_mb": 0,
+                        "thumb": r.get("thumb") if str(r.get("thumb") or "").startswith("data:image/") else None}
                 job = {"id": secrets.token_hex(5), "url": f"https://www.youtube.com/watch?v={vid}", "mode": mode,
                        "status": "compressing", "title": r.get("title") or vid, "info": info, "created": time.time()}
                 job["since"] = job["created"]

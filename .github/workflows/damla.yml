@@ -45,7 +45,6 @@ jobs:
       - uses: denoland/setup-deno@v2
         with: { deno-version: v2.x, cache: true }
       - uses: ./.github/actions/ffmpeg
-        if: steps.req.outputs.action == 'compress'
       - name: Write cookies
         env:
           YT_COOKIES: ${{ secrets.YT_COOKIES }}

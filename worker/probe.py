@@ -13,6 +13,7 @@ import urllib.request
 
 sys.path.insert(0, os.path.dirname(__file__))
 import crypt
+import thumb
 from settings import (AUDIO_ONLY_KBPS, CONTAINER_OVERHEAD, SPONSOR_CATEGORIES,
                       VIDEO_AUDIO_KBPS, video_kbps)
 
@@ -76,6 +77,7 @@ out = {
     "sponsor_seconds": round(sponsor_sec, 1),
     "estimate_mb": mb(kept, video_kbps(fps) + VIDEO_AUDIO_KBPS) if mode == "video" else mb(kept, AUDIO_ONLY_KBPS),
     "original_mb": original_mb,
+    "thumb": thumb.ytimg(vid),
 }
 with open("info.enc", "wb") as f:
     f.write(crypt.seal(json.dumps(out, ensure_ascii=False).encode()))
