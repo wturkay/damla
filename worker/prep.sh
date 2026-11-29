@@ -84,3 +84,4 @@ python worker/crypt.py enc parts/audio.mp4 parts/audio.mp4.enc
 python worker/crypt.py enc parts/manifest.json parts/manifest.json.enc
 gh release upload "w-$JOB_ID" parts/audio.mp4.enc parts/manifest.json.enc
 echo "split into $N chunks"
+echo "--- outputs:"; cat "$GITHUB_OUTPUT"
