@@ -72,14 +72,21 @@ function statusHtml(j) {
 const okImg = (t) => typeof t === "string" && t.startsWith("data:image/") ? t : "";
 const thumbOf = (j) => okImg(j.manifest?.thumb) || okImg(j.info?.thumb);
 
+const ago = (t) => { const m = Math.round((Date.now() / 1000 - t) / 60); return m < 1 ? "az önce" : m < 60 ? `${m} dk önce` : `${Math.round(m / 60)} saat önce`; };
+function resultsOf() { return tab === "search" ? (S.search || {}) : ((S.feeds || {})[tab] || {}); }
+
 function renderSearch(list) {
-  const s = S.search || {};
-  const what = s.feed === "home" ? "Ana sayfa" : s.feed === "subs" ? "Abonelikler" : `"${esc(s.query)}"`;
-  if (s.status === "searching") { list.innerHTML = `<li class="emptyList"><span class="spin"></span>${what} getiriliyor…</li>`; return; }
-  if (s.status === "error") { list.innerHTML = `<li class="emptyList status err">${esc(s.error)}</li>`; return; }
-  if (!s.results?.length) { list.innerHTML = `<li class="emptyList">Sonuç yok.</li>`; return; }
+  const s = resultsOf();
+  const isFeed = tab !== "search";
+  const head = isFeed ? `<li class="feedHead"><span>${s.status === "searching" ? '<span class="spin"></span>Yenileniyor…'
+      : s.updated ? "Güncellendi: " + ago(s.updated) : ""}</span><button data-refresh="${tab}">Yenile</button></li>` : "";
+  if (!s.results?.length) {
+    if (s.status === "searching") { list.innerHTML = head + `<li class="emptyList"><span class="spin"></span>Getiriliyor, yaklaşık 30 saniye…</li>`; return; }
+    if (s.status === "error") { list.innerHTML = head + `<li class="emptyList status err">${esc(s.error)}</li>`; return; }
+    list.innerHTML = head + `<li class="emptyList">${isFeed ? "Henüz hazır değil, arka planda getiriliyor." : "Sonuç yok."}</li>`; return;
+  }
   const views = (v) => !v ? "" : v >= 1e6 ? (v / 1e6).toFixed(1) + " Mn izlenme" : v >= 1e3 ? Math.round(v / 1e3) + " B izlenme" : v + " izlenme";
-  list.innerHTML = s.results.map((r, i) => `<li class="res" data-i="${i}">
+  list.innerHTML = head + s.results.map((r, i) => `<li class="res" data-i="${i}">
       <div class="thumb">${ICON_V}${okImg(r.thumb) ? `<img src="${okImg(r.thumb)}" alt="">` : ""}${r.duration ? `<span class="dur">${fmt(r.duration)}</span>` : ""}</div>
       <div class="meta"><div class="t">${esc(r.title)}</div>
       <div class="s">${esc(r.channel || "")}${r.views ? " · " + views(r.views) : ""}</div>
@@ -91,7 +98,7 @@ function renderList() {
   const list = $("list");
   $("cookieBar").hidden = !S.cookie_bad;
   if (S.search && S.search.status !== "idle") $("searchTab").hidden = false;
-  if (tab === "search") return renderSearch(list);
+  if (tab === "search" || tab === "home" || tab === "subs") return renderSearch(list);
   const jobs = S.jobs.filter((j) => j.mode === tab);
   if (!S.configured) { list.innerHTML = `<li class="emptyList">Önce sağ üstteki ayarlardan GitHub bilgilerini gir.</li>`; return; }
   if (!jobs.length) { list.innerHTML = `<li class="emptyList">${tab === "video" ? "Henüz video yok." : "Henüz ses yok."} Yukarıya link yapıştır.</li>`; return; }
@@ -109,9 +116,11 @@ function renderList() {
 }
 
 $("list").addEventListener("click", async (e) => {
+  const rf = e.target.closest("[data-refresh]");
+  if (rf) { try { await api("/api/feed", { kind: rf.dataset.refresh }); } catch (err) { toast(err.message, true); } return refresh(); }
   const st = e.target.closest("[data-start]");
   if (st) {
-    const r = S.search.results[+st.closest(".res").dataset.i];
+    const r = resultsOf().results[+st.closest(".res").dataset.i];
     try {
       await api("/api/start", { result: r, mode: st.dataset.start });
       toast("Hazırlanıyor. İlk parça gelince izleyebilirsin.");
@@ -136,13 +145,6 @@ $("list").addEventListener("click", async (e) => {
 });
 
 document.querySelectorAll(".tabs button[data-tab]").forEach((b) => b.onclick = () => showTab(b.dataset.tab));
-document.querySelectorAll(".feedBtn").forEach((b) => b.onclick = async () => {
-  if (!S.configured) return openSettings();
-  try {
-    S.search = await api("/api/search", { feed: b.dataset.feed });
-    $("searchTab").hidden = false; $("searchTab").textContent = b.textContent; showTab("search");
-  } catch (err) { toast(err.message, true); }
-});
 document.querySelectorAll(".seg button").forEach((b) => b.onclick = () => {
   mode = b.dataset.mode;
   document.querySelectorAll(".seg button").forEach((x) => x.classList.toggle("on", x === b));
@@ -165,7 +167,7 @@ $("addForm").onsubmit = async (e) => {
   if (!isLink(url)) {
     try {
       S.search = await api("/api/search", { query: url });
-      $("searchTab").hidden = false; $("searchTab").textContent = "Arama"; showTab("search");
+      $("searchTab").hidden = false; showTab("search");
       toast("Aranıyor, yaklaşık 30 saniye sürer.");
     } catch (err) { toast(err.message, true); }
     $("addBtn").disabled = false;

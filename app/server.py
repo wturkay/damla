@@ -60,6 +60,14 @@ if not config.get("key"):  # AES key shared with the GitHub secret DAMLA_KEY
 state = load(JOBS_FILE, {"jobs": {}, "stats": {"downloaded": 0, "saved": 0}})
 state.setdefault("cookie_bad", False)
 search = {"id": None, "status": "idle", "query": "", "results": [], "since": 0}
+# Home / subscriptions are refreshed in the background so they open instantly.
+FEED_EVERY = 2 * 3600   # about 60 KB per refresh
+FEED_RETRY = 15 * 60
+feeds = state.setdefault("feeds", {})
+for _k in ("home", "subs"):
+    feeds.setdefault(_k, {"status": "idle", "results": [], "updated": 0, "tried": 0})
+    if feeds[_k]["status"] == "searching" and not feeds[_k].get("id"):
+        feeds[_k]["status"] = "idle"
 
 
 def persist():
@@ -323,24 +331,48 @@ def handle(job):
 ACTIVE = ("probing", "compressing", "downloading", "streaming")
 
 
-def handle_search():
-    if search["status"] != "searching":
+def collect(target):
+    """Poll one search/feed request; fills target dict when the result arrives."""
+    if target.get("status") != "searching":
         return
-    rel = release(f"s-{search['id']}")
+    rel = release(f"s-{target['id']}")
     if not rel:
-        if time.time() - search["since"] > PROBE_TIMEOUT:
-            search.update(status="error", error="Arama zaman aşımına uğradı.")
+        if time.time() - target["since"] > PROBE_TIMEOUT:
+            target.update(status="error", error="Zaman aşımına uğradı.")
         return
     asset = rel["assets"][0] if rel["assets"] else None
     if not asset:
         return
     data = fetch_small(asset)
     delete_release(rel)
+    with lock:
+        state["stats"]["downloaded"] += asset["size"]
     if "error" in data:
-        search.update(status="error", error=error_msg(data, "Arama başarısız oldu."))
+        target.update(status="error", error=error_msg(data, "Getirilemedi."))
     else:
         cookie_state(False)
-        search.update(status="done", results=data.get("results", []))
+        target.update(status="done", results=data.get("results", []), updated=time.time(), error=None)
+
+
+def start_feed(kind):
+    f = feeds[kind]
+    fid = secrets.token_hex(5)
+    f.update(tried=time.time())
+    dispatch({"id": fid}, "search", {"feed": kind, "count": 24})
+    f.update(id=fid, status="searching", since=time.time())
+    persist()
+
+
+def handle_search():
+    collect(search)
+    for kind, f in feeds.items():
+        collect(f)
+        if f["status"] == "done":
+            persist()
+        now = time.time()
+        if (config.get("token") and f["status"] != "searching" and now - f.get("updated", 0) > FEED_EVERY
+                and now - f.get("tried", 0) > FEED_RETRY and not state.get("cookie_bad")):
+            start_feed(kind)
 
 
 def worker():
@@ -378,6 +410,7 @@ def public_state():
             "repo": config.get("repo", ""),
             "cookie_bad": state.get("cookie_bad", False),
             "search": search,
+            "feeds": feeds,
         }
 
 
@@ -427,6 +460,13 @@ class Handler(BaseHTTPRequestHandler):
                 save(CONFIG_FILE, config)
                 gh("GET", f"/repos/{config['repo']}")  # validate
                 return self.send_json({"ok": True})
+            if path == "/api/feed":  # manual refresh
+                kind = data.get("kind")
+                if kind not in feeds:
+                    return self.send_json({"error": "Geçersiz."}, 400)
+                if feeds[kind]["status"] != "searching":
+                    start_feed(kind)
+                return self.send_json(feeds[kind])
             if path == "/api/search":
                 q = (data.get("query") or "").strip()[:200]
                 feed = data.get("feed") if data.get("feed") in ("home", "subs") else None

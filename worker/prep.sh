@@ -31,7 +31,7 @@ if [ "$MODE" = "audio" ]; then
   exit 0
 fi
 
-yt-dlp "${COOK[@]}" -q --no-progress --no-playlist -N 8 -f "bv*[height<=720]+ba/b[height<=720]/b" \
+yt-dlp "${COOK[@]}" -q --no-progress --no-playlist -N 8 -f "bv*[height<=720]+ba/b[height<=720]/bv*+ba/b" \
   --sponsorblock-remove "$CATS" --embed-chapters --mark-watched --merge-output-format mkv -o "src.%(ext)s" "$URL" 2>ytdlp.log || quiet_fail ytdlp.log
 SRC=$(ls src.* | head -n1)
 
@@ -84,4 +84,3 @@ python worker/crypt.py enc parts/audio.mp4 parts/audio.mp4.enc
 python worker/crypt.py enc parts/manifest.json parts/manifest.json.enc
 gh release upload "w-$JOB_ID" parts/audio.mp4.enc parts/manifest.json.enc
 echo "split into $N chunks"
-echo "--- outputs:"; cat "$GITHUB_OUTPUT"
