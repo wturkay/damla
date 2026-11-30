@@ -38,6 +38,7 @@ async function refresh() {
     const fresh = S.jobs.find((j) => j.id === current.id);
     if (fresh) { current = fresh; if (stream) pump(); }
   }
+  if (tab === "home" || tab === "subs") await syncFeed(tab).catch(() => {});
   renderList();
 }
 
@@ -77,26 +78,78 @@ const okImg = (t) => typeof t === "string" && t.startsWith("data:image/") ? t : 
 const thumbOf = (j) => okImg(j.manifest?.thumb) || okImg(j.info?.thumb);
 
 const ago = (t) => { const m = Math.round((Date.now() / 1000 - t) / 60); return m < 1 ? "az önce" : m < 60 ? `${m} dk önce` : `${Math.round(m / 60)} saat önce`; };
-function resultsOf() { return tab === "search" ? (S.search || {}) : ((S.feeds || {})[tab] || {}); }
+// Feed items live here, fetched in pieces; the list grows without re-drawing what is already there.
+const FEED = { home: { gen: -1, items: [], drawn: 0 }, subs: { gen: -1, items: [], drawn: 0 } };
+let feedBusy = false;
+async function syncFeed(kind) {
+  const meta = (S.feeds || {})[kind], f = FEED[kind];
+  if (!meta || feedBusy) return;
+  if (meta.gen !== f.gen) { f.gen = meta.gen; f.items = []; f.drawn = 0; }
+  if (meta.count <= f.items.length) return;
+  feedBusy = true;
+  try {
+    const r = await api(`/api/feeditems?kind=${kind}&from=${f.items.length}`);
+    if (r.gen === f.gen && r.from === f.items.length) f.items.push(...r.items);
+  } finally { feedBusy = false; }
+}
+function resultsOf() {
+  if (tab === "search") return S.search || {};
+  const meta = (S.feeds || {})[tab] || {};
+  return { ...meta, results: FEED[tab].items, feed: tab };
+}
 
 function renderSearch(list) {
   const s = resultsOf();
   const isFeed = tab !== "search";
-  const head = isFeed ? `<li class="feedHead"><span>${s.status === "searching" ? '<span class="spin"></span>Yenileniyor…'
-      : s.updated ? "Güncellendi: " + ago(s.updated) : ""}</span><button data-refresh="${tab}">Yenile</button></li>` : "";
+  const head = isFeed ? `<li class="feedHead"><span>${s.status === "searching" && !s.append ? '<span class="spin"></span>Yenileniyor…'
+      : s.updated ? `${s.count || 0} video · güncellendi ${ago(s.updated)}` : ""}</span><button data-refresh="${tab}">Yenile</button></li>` : "";
   if (!s.results?.length) {
     if (s.status === "searching") { list.innerHTML = head + `<li class="emptyList"><span class="spin"></span>Getiriliyor, yaklaşık 30 saniye…</li>`; return; }
     if (s.status === "error") { list.innerHTML = head + `<li class="emptyList status err">${esc(s.error)}</li>`; return; }
     list.innerHTML = head + `<li class="emptyList">${!isFeed ? "Sonuç yok." : s.status === "done" ? (tab === "subs" ? "Bu hesapta abonelik yok." : "Öneri yok.") : "Henüz hazır değil, arka planda getiriliyor."}</li>`; return;
   }
-  const views = (v) => !v ? "" : v >= 1e6 ? (v / 1e6).toFixed(1) + " Mn izlenme" : v >= 1e3 ? Math.round(v / 1e3) + " B izlenme" : v + " izlenme";
-  list.innerHTML = head + s.results.map((r, i) => `<li class="res" data-i="${i}">
+  if (isFeed) return renderFeed(list, s, head);
+  list.innerHTML = head + s.results.map((r, i) => resHtml(r, i)).join("");
+}
+
+const views = (v) => !v ? "" : v >= 1e6 ? (v / 1e6).toFixed(1) + " Mn izlenme" : v >= 1e3 ? Math.round(v / 1e3) + " B izlenme" : v + " izlenme";
+function resHtml(r, i) {
+  return `<li class="res" data-i="${i}">
       <div class="thumb">${ICON_V}${okImg(r.thumb) ? `<img src="${okImg(r.thumb)}" alt="">` : ""}${r.duration ? `<span class="dur">${fmt(r.duration)}</span>` : ""}</div>
       <div class="meta"><div class="t">${esc(r.title)}</div>
       <div class="s">${esc(r.channel || "")}${r.views ? " · " + views(r.views) : ""}</div>
       <div class="btns"><button class="primary" data-start="video">Video · ~${estOf(r.estimates, r.video_mb)} MB</button>
-        <button data-start="audio">Ses · ~${r.audio_mb} MB</button></div></div></li>`).join("");
+        <button data-start="audio">Ses · ~${r.audio_mb} MB</button></div></div></li>`;
 }
+
+// Endless feed: append only new rows, keep a loader at the bottom, tell the server how far we scrolled.
+let feedDrawnTab = null;
+function renderFeed(list, s, head) {
+  const f = FEED[tab];
+  if (feedDrawnTab !== tab || !list.querySelector(".feedEnd") || f.drawn > f.items.length) {
+    list.innerHTML = head + `<li class="feedEnd"></li>`;
+    f.drawn = 0; feedDrawnTab = tab;
+  } else {
+    list.querySelector(".feedHead").outerHTML = head;
+  }
+  const end = list.querySelector(".feedEnd");
+  if (f.drawn < f.items.length) {
+    end.insertAdjacentHTML("beforebegin", f.items.slice(f.drawn).map((r, k) => resHtml(r, f.drawn + k)).join(""));
+    f.drawn = f.items.length;
+  }
+  end.innerHTML = s.status === "searching" ? '<span class="spin"></span>Daha fazla video getiriliyor…' : "";
+  reportSeen();
+}
+let seenSent = { home: 0, subs: 0 };
+function reportSeen() {
+  if (tab !== "home" && tab !== "subs") return;
+  const rows = $("list").querySelectorAll(".res");
+  let seen = 0;
+  for (const r of rows) { if (r.getBoundingClientRect().top < innerHeight * 2) seen = +r.dataset.i + 1; else break; }
+  if (seen > seenSent[tab]) { seenSent[tab] = seen; api("/api/feedseen", { kind: tab, seen }).catch(() => {}); }
+}
+let scrollT;
+addEventListener("scroll", () => { clearTimeout(scrollT); scrollT = setTimeout(reportSeen, 150); }, { passive: true });
 
 function renderList() {
   const list = $("list");
@@ -161,7 +214,7 @@ $("url").addEventListener("input", () => {
   $("addBtn").textContent = !$("url").value.trim() || isLink($("url").value) ? "Boyutuna bak" : "Ara";
 });
 function showTab(t) {
-  tab = t;
+  tab = t; feedDrawnTab = null;
   document.querySelectorAll(".tabs button").forEach((x) => x.classList.toggle("on", x.dataset.tab === t));
   renderList();
 }

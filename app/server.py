@@ -17,7 +17,7 @@ import urllib.request
 import sys
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import unquote, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 DATA = os.environ.get("DAMLA_DATA") or os.path.join(os.path.dirname(ROOT), "data")
@@ -63,7 +63,10 @@ state.setdefault("cookie_bad", False)
 search = {"id": None, "status": "idle", "query": "", "results": [], "since": 0}
 # Home / subscriptions are refreshed in the background so they open instantly.
 FEED_EVERY = 2 * 3600   # about 60 KB per refresh
-FEED_RETRY = 15 * 60
+FEED_RETRY = 5 * 60
+FEED_AHEAD = 80       # unseen videos kept ready below the scroll position
+FEED_BATCH = 60
+FEED_MAX = 1000
 feeds = state.setdefault("feeds", {})
 for _k in ("home", "subs"):
     feeds.setdefault(_k, {"status": "idle", "results": [], "updated": 0, "tried": 0})
@@ -362,18 +365,37 @@ def collect(target):
         state["stats"]["downloaded"] += asset["size"]
     if "error" in data:
         target.update(status="error", error=error_msg(data, "Getirilemedi."))
+        return
+    cookie_state(False)
+    new = data.get("results", [])
+    if target.get("append"):
+        # Endless feed: keep what the user has, add only unseen videos at the end.
+        have = {r["id"] for r in target["results"]}
+        fresh = [r for r in new if r["id"] not in have]
+        target["results"] = (target["results"] + fresh)[-FEED_MAX:]
+        target.update(status="done", updated=time.time(), error=None, last_new=len(fresh))
     else:
-        cookie_state(False)
-        target.update(status="done", results=data.get("results", []), updated=time.time(), error=None)
+        target.update(status="done", results=new, updated=time.time(), error=None, last_new=len(new),
+                      gen=target.get("gen", 0) + 1, seen=0)
 
 
-def start_feed(kind):
+def start_feed(kind, append=False):
     f = feeds[kind]
     fid = secrets.token_hex(5)
     f.update(tried=time.time())
-    dispatch({"id": fid}, "search", {"feed": kind, "count": 24})
-    f.update(id=fid, status="searching", since=time.time())
+    append = append and bool(f["results"])
+    dispatch({"id": fid}, "search", {"feed": kind, "count": FEED_BATCH if append else 40})
+    f.update(id=fid, status="searching", since=time.time(), append=append)
     persist()
+
+
+def feed_needs_more(f):
+    """Keep enough unseen videos ahead of the user's scroll position."""
+    ahead = len(f["results"]) - f.get("seen", 0)
+    if ahead >= FEED_AHEAD:
+        return False
+    # If the last batch brought nothing new, YouTube has run dry for now: wait a bit.
+    return f.get("last_new", 1) > 0 or time.time() - f.get("tried", 0) > FEED_RETRY
 
 
 def handle_search():
@@ -383,9 +405,12 @@ def handle_search():
         if f["status"] == "done":
             persist()
         now = time.time()
-        if (config.get("token") and f["status"] != "searching" and now - f.get("updated", 0) > FEED_EVERY
-                and now - f.get("tried", 0) > FEED_RETRY and not state.get("cookie_bad")):
-            start_feed(kind)
+        if not config.get("token") or f["status"] == "searching" or state.get("cookie_bad"):
+            continue
+        if now - f.get("updated", 0) > FEED_EVERY and now - f.get("tried", 0) > FEED_RETRY:
+            start_feed(kind, append=True)   # periodic: new videos join the end of the list
+        elif f["status"] == "done" and f["results"] and feed_needs_more(f):
+            start_feed(kind, append=True)
 
 
 def worker():
@@ -423,7 +448,9 @@ def public_state():
             "repo": config.get("repo", ""),
             "cookie_bad": state.get("cookie_bad", False),
             "search": search,
-            "feeds": feeds,
+            # Feed items are fetched separately (/api/feeditems) so this stays small.
+            "feeds": {k: {x: v.get(x) for x in ("status", "updated", "error", "gen", "append")} | {"count": len(v["results"]), "gen": v.get("gen", 0)}
+                      for k, v in feeds.items()},
         }
 
 
@@ -451,6 +478,14 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_file(os.path.join(ROOT, "static", os.path.basename(path)))
         if path == "/api/state":
             return self.send_json(public_state())
+        if path == "/api/feeditems":
+            qs = parse_qs(urlparse(self.path).query)
+            kind = (qs.get("kind") or [""])[0]
+            start = int((qs.get("from") or ["0"])[0] or 0)
+            f = feeds.get(kind)
+            if not f:
+                return self.send_json({"error": "Geçersiz."}, 404)
+            return self.send_json({"gen": f.get("gen", 0), "from": start, "items": f["results"][start:start + 200]})
         if path.startswith("/media/"):
             parts = [p for p in unquote(path[7:]).split("/") if p]
             if 1 <= len(parts) <= 2 and all(re.fullmatch(r"[\w.-]+", p) and p not in (".", "..") for p in parts):
@@ -473,13 +508,18 @@ class Handler(BaseHTTPRequestHandler):
                 save(CONFIG_FILE, config)
                 gh("GET", f"/repos/{config['repo']}")  # validate
                 return self.send_json({"ok": True})
-            if path == "/api/feed":  # manual refresh
+            if path == "/api/feed":  # manual refresh: brand new list
                 kind = data.get("kind")
                 if kind not in feeds:
                     return self.send_json({"error": "Geçersiz."}, 400)
                 if feeds[kind]["status"] != "searching":
                     start_feed(kind)
-                return self.send_json(feeds[kind])
+                return self.send_json({"ok": True})
+            if path == "/api/feedseen":
+                kind = data.get("kind")
+                if kind in feeds:
+                    feeds[kind]["seen"] = max(feeds[kind].get("seen", 0), int(data.get("seen") or 0))
+                return self.send_json({"ok": True})
             if path == "/api/search":
                 q = (data.get("query") or "").strip()[:200]
                 feed = data.get("feed") if data.get("feed") in ("home", "subs") else None

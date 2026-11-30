@@ -44,6 +44,7 @@ svg { fill: currentColor; }
 .chapName:not(:empty)::before { content: "• "; }
 .tick { position: absolute; top: 50%; width: 3px; height: 5px; transform: translate(-50%, -50%); background: rgba(0,0,0,.75); z-index: 1; pointer-events: none; }
 .tabs { align-items: center; flex-wrap: wrap; }
+.feedEnd { color: var(--muted); padding: 14px 6px; text-align: center; font-size: 13px; }
 .feedHead { display: flex; align-items: center; justify-content: space-between; color: var(--muted); font-size: 12px; padding: 0 6px 6px; }
 .feedHead button { color: var(--accent2); font-size: 12px; }
 .thumb img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
