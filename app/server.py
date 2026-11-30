@@ -145,6 +145,18 @@ def release(tag):
     return next((r for r in _rel_cache["list"] if r["tag_name"] == tag), None)
 
 
+def clear_tags(*tags):
+    """Remove every release with these tags (drafts can share a tag)."""
+    _rel_cache["t"] = 0
+    for t in tags:
+        while True:
+            rel = release(t)
+            if not rel:
+                break
+            delete_release(rel)
+            _rel_cache["list"] = [r for r in _rel_cache["list"] if r["id"] != rel["id"]]
+
+
 def delete_release(rel):
     if not rel:
         return
@@ -545,6 +557,9 @@ class Handler(BaseHTTPRequestHandler):
                 persist()
                 return self.send_json({"ok": True})
             if path == "/api/retry" and job["status"] == "error":
+                clear_tags(f"p-{job['id']}", f"c-{job['id']}", f"w-{job['id']}")
+                for k in ("manifest", "chunks", "dir", "got"):
+                    job.pop(k, None)
                 action = "compress" if job.get("info") else "probe"
                 dispatch(job, action)
                 set_job(job, status="compressing" if action == "compress" else "probing",

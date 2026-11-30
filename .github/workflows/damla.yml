@@ -98,4 +98,6 @@ jobs:
         run: |
           tag="${{ needs.prep.outputs.action == 'compress' && 'c' || needs.prep.outputs.action == 'search' && 's' || 'p' }}-$JOB_ID"
           echo '{"error": true}' > error.json
-          gh release create "$tag" error.json -R "$GITHUB_REPOSITORY" --draft --title "$tag" --notes "failed" || true
+          if ! gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[].tag_name' | grep -qx "$tag"; then
+            gh release create "$tag" error.json -R "$GITHUB_REPOSITORY" --draft --title "$tag" --notes "failed" || true
+          fi
