@@ -14,8 +14,7 @@ import urllib.request
 sys.path.insert(0, os.path.dirname(__file__))
 import crypt
 import thumb
-from settings import (AUDIO_ONLY_KBPS, CONTAINER_OVERHEAD, SPONSOR_CATEGORIES,
-                      VIDEO_AUDIO_KBPS, video_kbps)
+from settings import SPONSOR_CATEGORIES, audio_mb, estimates
 
 job_id = os.environ["JOB_ID"]
 req = json.load(open("p.json"))
@@ -51,10 +50,6 @@ except Exception:
 kept = max(duration - sponsor_sec, 0)
 
 
-def mb(seconds, kbps):
-    return round(seconds * kbps / 8 / 1000 * CONTAINER_OVERHEAD, 1)
-
-
 def fsize(f):
     return f.get("filesize") or f.get("filesize_approx") or 0
 
@@ -75,7 +70,8 @@ out = {
     "duration": duration,
     "fps": fps,
     "sponsor_seconds": round(sponsor_sec, 1),
-    "estimate_mb": mb(kept, video_kbps(fps) + VIDEO_AUDIO_KBPS) if mode == "video" else mb(kept, AUDIO_ONLY_KBPS),
+    "estimates": estimates(kept, fps),
+    "audio_mb": audio_mb(kept),
     "original_mb": original_mb,
     "thumb": thumb.ytimg(vid),
 }

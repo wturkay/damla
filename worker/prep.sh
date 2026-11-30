@@ -9,7 +9,8 @@ eval "$(python - <<'E'
 import json, shlex, sys
 sys.path.insert(0, "worker"); import settings as s
 p = json.load(open("p.json"))
-for k, v in {"URL": p["url"], "MODE": p["mode"], "AO": s.AUDIO_ONLY_KBPS, "AK": s.VIDEO_AUDIO_KBPS,
+Q = p.get("quality") if p.get("quality") in s.QUALITIES else s.DEFAULT_QUALITY
+for k, v in {"URL": p["url"], "MODE": p["mode"], "Q": Q, "AO": s.AUDIO_ONLY_KBPS, "AK": s.audio_kbps(Q),
              "CATS": ",".join(s.SPONSOR_CATEGORIES), "MAXP": s.MAX_PARALLEL, "CHUNK": s.CHUNK_SEC}.items():
     print(f"{k}={shlex.quote(str(v))}")
 E
@@ -52,7 +53,7 @@ ls parts/seg*.mkv | xargs -P 8 -I{} python worker/crypt.py enc {} {}.enc
 ls parts/seg*.mkv.enc | xargs -P 8 -n 4 gh release upload "w-$JOB_ID"
 
 W=$(( N < MAXP ? N : MAXP ))
-{ echo "workers=$(python -c "import json;print(json.dumps(list(range($W))))")"; echo "n=$N"; } >> "$GITHUB_OUTPUT"
+{ echo "workers=$(python -c "import json;print(json.dumps(list(range($W))))")"; echo "n=$N"; echo "quality=$Q"; } >> "$GITHUB_OUTPUT"
 
 # Audio as fragmented MP4 (streamable), plus manifest for the player.
 "${FF[@]}" -i "$SRC" -map 0:a:0? -vn -map_metadata -1 -c:a libopus -b:a "${AK}k" -ac 2 \

@@ -29,6 +29,7 @@ jobs:
       action: ${{ steps.req.outputs.action }}
       workers: ${{ steps.split.outputs.workers }}
       n: ${{ steps.split.outputs.n }}
+      quality: ${{ steps.split.outputs.quality }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -86,7 +87,7 @@ jobs:
       - name: Encode
         env:
           DAMLA_KEY: ${{ secrets.DAMLA_KEY }}
-        run: bash worker/chunk.sh ${{ matrix.k }} ${{ strategy.job-total }} ${{ needs.prep.outputs.n }}
+        run: bash worker/chunk.sh ${{ matrix.k }} ${{ strategy.job-total }} ${{ needs.prep.outputs.n }} ${{ needs.prep.outputs.quality }}
 
   report:
     needs: [prep, chunk]

@@ -3,6 +3,9 @@ const $ = (id) => document.getElementById(id);
 const media = $("media"), player = $("player");
 let S = { jobs: [], stats: {}, configured: false };
 let mode = "video", tab = "video", current = null;
+const QNAME = { tasarruf: "Tasarruf", dengeli: "Dengeli", yuksek: "Yüksek" };
+const quality = () => $("quality").value;
+const estOf = (est, fallback) => (est && est[quality()]) ?? fallback;
 
 // ---------- helpers ----------
 const mb = (b) => b >= 1e9 ? (b / 1e9).toFixed(2) + " GB" : (b / 1e6).toFixed(1) + " MB";
@@ -48,7 +51,8 @@ function statusHtml(j) {
     case "probed": {
       const sp = i.sponsor_seconds > 0 ? ` · ${fmt(i.sponsor_seconds)} sponsor atılacak` : "";
       const orig = i.original_mb ? ` <span class="s">(YouTube'da ~${mb(i.original_mb * 1e6)})</span>` : "";
-      return `<div class="quote">Tahmini <b>${i.estimate_mb} MB</b>${orig}${sp}</div>
+      const e = j.mode === "audio" ? (i.audio_mb ?? i.estimate_mb) : estOf(i.estimates, i.estimate_mb);
+      return `<div class="quote">Tahmini <b>${e} MB</b>${j.mode === "video" ? ` <span class="qtag">${QNAME[quality()]}</span>` : ""}${orig}${sp}</div>
         <div class="btns"><button class="primary" data-act="approve">Hazırla</button><button data-act="delete">Vazgeç</button></div>`;
     }
     case "compressing": return `<div class="status wait"><span class="spin"></span>GitHub'da sıkıştırılıyor… (uzun sürebilir)</div>
@@ -61,7 +65,7 @@ function statusHtml(j) {
       const n = j.manifest?.n || 1, got = (j.chunks || []).length;
       return `<div class="status ok">İzlenebilir · %${Math.round(100 * got / n)} hazır · ${mb(j.got || 0)}</div><div class="dlbar"><i style="width:${100 * got / n}%"></i></div>`;
     }
-    case "ready": return `<div class="status ok">Hazır · ${mb(j.size)}${j.saved ? ` · ${mb(j.saved)} kurtarıldı` : ""}</div>
+    case "ready": return `<div class="status ok">Hazır · ${mb(j.size)}${j.quality ? ` <span class="qtag">${QNAME[j.quality]}</span>` : ""}${j.saved ? ` · ${mb(j.saved)} kurtarıldı` : ""}</div>
         <div class="btns"><button data-act="delete">Sil</button></div>`;
     case "error": return `<div class="status err">${esc(j.error || "Hata")}</div>
         <div class="btns"><button data-act="retry">Tekrar dene</button><button data-act="delete">Sil</button></div>`;
@@ -90,7 +94,7 @@ function renderSearch(list) {
       <div class="thumb">${ICON_V}${okImg(r.thumb) ? `<img src="${okImg(r.thumb)}" alt="">` : ""}${r.duration ? `<span class="dur">${fmt(r.duration)}</span>` : ""}</div>
       <div class="meta"><div class="t">${esc(r.title)}</div>
       <div class="s">${esc(r.channel || "")}${r.views ? " · " + views(r.views) : ""}</div>
-      <div class="btns"><button class="primary" data-start="video">Video · ~${r.video_mb} MB</button>
+      <div class="btns"><button class="primary" data-start="video">Video · ~${estOf(r.estimates, r.video_mb)} MB</button>
         <button data-start="audio">Ses · ~${r.audio_mb} MB</button></div></div></li>`).join("");
 }
 
@@ -122,7 +126,7 @@ $("list").addEventListener("click", async (e) => {
   if (st) {
     const r = resultsOf().results[+st.closest(".res").dataset.i];
     try {
-      await api("/api/start", { result: r, mode: st.dataset.start });
+      await api("/api/start", { result: r, mode: st.dataset.start, quality: quality() });
       toast("Hazırlanıyor. İlk parça gelince izleyebilirsin.");
       showTab(st.dataset.start);
     } catch (err) { toast(err.message, true); }
@@ -135,7 +139,7 @@ $("list").addEventListener("click", async (e) => {
     e.stopPropagation();
     if (act === "delete" && job.status === "ready" && !confirm("Bu dosya bilgisayarından silinsin mi?")) return;
     try {
-      await api("/api/" + act, { id: job.id });
+      await api("/api/" + act, { id: job.id, quality: quality() });
       if (act === "delete" && current?.id === job.id) unload();
       if (act === "approve") toast("Sıkıştırma başladı. Hazır olunca kendiliğinden inecek.");
     } catch (err) { toast(err.message, true); }
@@ -151,6 +155,8 @@ document.querySelectorAll(".seg button").forEach((b) => b.onclick = () => {
 });
 
 const isLink = (t) => /youtu\.?be|youtube\.com|^https?:/i.test(t);
+$("quality").value = localStorage.getItem("quality") || "dengeli";
+$("quality").onchange = () => { localStorage.setItem("quality", quality()); renderList(); };
 $("url").addEventListener("input", () => {
   $("addBtn").textContent = !$("url").value.trim() || isLink($("url").value) ? "Boyutuna bak" : "Ara";
 });

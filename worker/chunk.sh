@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # Worker K of W encodes chunks K, K+W, K+2W ... in order (lowest first = playable sooner).
 # Output: fragmented MP4 per chunk so the player can stream before all are done.
-# Usage: chunk.sh K W N
+# Usage: chunk.sh K W N QUALITY
 set -euo pipefail
 cd "$(dirname "$0")/.."
-K=$1; W=$2; N=$3
+K=$1; W=$2; N=$3; export Q=${4:-dengeli}
 
 read -r H PRESET < <(python -c "
 import sys; sys.path.insert(0,'worker'); import settings as s; print(s.VIDEO_HEIGHT, s.SVT_PRESET)")
@@ -15,7 +15,7 @@ for ((c = K; c < N; c += W)); do
   python worker/crypt.py dec "in/seg$I.mkv.enc" seg.mkv
 
   read -r KBPS FPS < <(python - <<'E'
-import subprocess, sys
+import os, subprocess, sys
 sys.path.insert(0, "worker"); import settings as s
 r = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=avg_frame_rate",
                     "-of", "csv=p=0", "seg.mkv"], capture_output=True, text=True).stdout.strip()
@@ -23,7 +23,7 @@ try:
     n, d = r.split("/"); fps = float(n) / float(d)
 except Exception:
     fps = 30.0
-print(s.video_kbps(fps), max(1, round(fps)))
+print(s.video_kbps(fps, os.environ["Q"]), max(1, round(fps)))
 E
 )
 

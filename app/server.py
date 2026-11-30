@@ -30,6 +30,7 @@ POLL_FAST = 5
 PROBE_TIMEOUT = 30 * 60
 COMPRESS_TIMEOUT = 7 * 3600
 WORKFLOW = "damla.yml"
+QUALITIES = ("tasarruf", "dengeli", "yuksek")
 
 sys.path.insert(0, os.path.join(os.path.dirname(ROOT), "worker"))
 import crypt  # noqa: E402
@@ -124,7 +125,7 @@ def default_branch():
 
 
 def dispatch(job, action, extra=None):
-    req = {"url": job.get("url"), "action": action, "mode": job.get("mode")}
+    req = {"url": job.get("url"), "action": action, "mode": job.get("mode"), "quality": job.get("quality")}
     req.update(extra or {})
     payload = crypt.seal_json(req, config["key"])
     gh("POST", f"/repos/{config['repo']}/actions/workflows/{WORKFLOW}/dispatches", {
@@ -482,11 +483,13 @@ class Handler(BaseHTTPRequestHandler):
                 if not re.fullmatch(r"[\w-]{11}", vid):
                     return self.send_json({"error": "Geçersiz video."}, 400)
                 mode = "audio" if data.get("mode") == "audio" else "video"
+                quality = data.get("quality") if data.get("quality") in QUALITIES else "dengeli"
+                est = r.get("audio_mb") if mode == "audio" else (r.get("estimates") or {}).get(quality)
                 info = {"title": r.get("title"), "channel": r.get("channel"), "duration": r.get("duration"),
-                        "estimate_mb": r.get("audio_mb" if mode == "audio" else "video_mb"), "original_mb": 0,
+                        "estimate_mb": est, "original_mb": 0,
                         "thumb": r.get("thumb") if str(r.get("thumb") or "").startswith("data:image/") else None}
                 job = {"id": secrets.token_hex(5), "url": f"https://www.youtube.com/watch?v={vid}", "mode": mode,
-                       "status": "compressing", "title": r.get("title") or vid, "info": info, "created": time.time()}
+                       "quality": quality, "status": "compressing", "title": r.get("title") or vid, "info": info, "created": time.time()}
                 job["since"] = job["created"]
                 dispatch(job, "compress")
                 with lock:
@@ -521,6 +524,11 @@ class Handler(BaseHTTPRequestHandler):
             if not job:
                 return self.send_json({"error": "Bulunamadı."}, 404)
             if path == "/api/approve" and job["status"] == "probed":
+                if data.get("quality") in QUALITIES:
+                    job["quality"] = data["quality"]
+                info = job.get("info") or {}
+                if job["mode"] == "video" and info.get("estimates"):
+                    info["estimate_mb"] = info["estimates"].get(job.get("quality") or "dengeli")
                 dispatch(job, "compress")
                 set_job(job, status="compressing", since=time.time())
                 return self.send_json(job)

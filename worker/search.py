@@ -12,7 +12,7 @@ from concurrent.futures import ThreadPoolExecutor
 sys.path.insert(0, os.path.dirname(__file__))
 import crypt
 import thumb
-from settings import AUDIO_ONLY_KBPS, CONTAINER_OVERHEAD, VIDEO_AUDIO_KBPS, VIDEO_KBPS
+from settings import audio_mb, estimates
 
 FEEDS = {"home": ":ytrec", "subs": ":ytsubs"}
 
@@ -41,8 +41,8 @@ for e in json.loads(r.stdout).get("entries") or []:
         "channel": e.get("channel") or e.get("uploader"),
         "duration": dur,
         "views": e.get("view_count"),
-        "video_mb": round(dur * (VIDEO_KBPS + VIDEO_AUDIO_KBPS) / 8000 * CONTAINER_OVERHEAD, 1),
-        "audio_mb": round(dur * AUDIO_ONLY_KBPS / 8000 * CONTAINER_OVERHEAD, 1),
+        "estimates": estimates(dur),
+        "audio_mb": audio_mb(dur),
     })
 results = results[:count]
 
