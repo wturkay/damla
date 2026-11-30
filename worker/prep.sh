@@ -20,10 +20,20 @@ COOK=()
 [ -f cookies.txt ] && COOK=(--cookies cookies.txt)
 quiet_fail() { python worker/fail.py "c-$JOB_ID" "$1"; exit 1; }
 FF=(ffmpeg -hide_banner -loglevel error -nostats -y)
+# YouTube sometimes refuses one client; retry with other player clients before giving up.
+CLIENTS=("default" "default,mweb" "tv,web_safari" "web_embedded,mweb")
+ytdl() {
+  for c in "${CLIENTS[@]}"; do
+    rm -f src.*
+    yt-dlp "${COOK[@]}" --extractor-args "youtube:player_client=$c" "$@" 2>>ytdlp.log && return 0
+    echo "retry with next client" >&2; sleep 3
+  done
+  return 1
+}
 
 if [ "$MODE" = "audio" ]; then
-  yt-dlp "${COOK[@]}" -q --no-progress --no-playlist -N 8 --mark-watched -f "ba/b" \
-    --sponsorblock-remove "$CATS" -x --audio-format best -o "src.%(ext)s" "$URL" 2>ytdlp.log || quiet_fail ytdlp.log
+  ytdl -q --no-progress --no-playlist -N 8 --mark-watched -f "ba/b" \
+    --sponsorblock-remove "$CATS" -x --audio-format best -o "src.%(ext)s" "$URL" || quiet_fail ytdlp.log
   SRC=$(ls src.* | head -n1)
   "${FF[@]}" -i "$SRC" -vn -map_metadata -1 -c:a libopus -b:a "${AO}k" -vbr on -application audio out.ogg
   python worker/crypt.py enc out.ogg "$JOB_ID.ogg.enc"
@@ -32,8 +42,8 @@ if [ "$MODE" = "audio" ]; then
   exit 0
 fi
 
-yt-dlp "${COOK[@]}" -q --no-progress --no-playlist -N 8 -f "bv*[height<=720]+ba/b[height<=720]/bv*+ba/b" \
-  --sponsorblock-remove "$CATS" --embed-chapters --mark-watched --merge-output-format mkv -o "src.%(ext)s" "$URL" 2>ytdlp.log || quiet_fail ytdlp.log
+ytdl -q --no-progress --no-playlist -N 8 -f "bv*[height<=720]+ba/b[height<=720]/bv*+ba/b" \
+  --sponsorblock-remove "$CATS" --embed-chapters --mark-watched --merge-output-format mkv -o "src.%(ext)s" "$URL" || quiet_fail ytdlp.log
 SRC=$(ls src.* | head -n1)
 
 DUR=$(ffprobe -v error -show_entries format=duration -of csv=p=0 "$SRC")

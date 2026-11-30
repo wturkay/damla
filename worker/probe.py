@@ -24,7 +24,11 @@ cmd = ["yt-dlp", "-J", "--no-playlist", url]
 if os.path.exists("cookies.txt"):
     cmd[1:1] = ["--cookies", "cookies.txt"]
 with open("ytdlp.log", "w") as log:
-    r = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=log, text=True)
+    for client in ("default", "default,mweb", "tv,web_safari", "web_embedded,mweb"):
+        r = subprocess.run(cmd[:1] + ["--extractor-args", f"youtube:player_client={client}"] + cmd[1:],
+                           stdout=subprocess.PIPE, stderr=log, text=True)
+        if r.returncode == 0:
+            break
 if r.returncode:
     os.execvp("python", ["python", "worker/fail.py", f"p-{job_id}", "ytdlp.log"])
 info = json.loads(r.stdout)
